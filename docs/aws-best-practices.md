@@ -1,0 +1,58 @@
+# AWS best practices for this project
+
+Applies the [AWS Well-Architected Framework](https://docs.aws.amazon.com/wellarchitected/latest/framework/welcome.html)
+and its [Serverless Lens](https://docs.aws.amazon.com/wellarchitected/latest/serverless-applications-lens/welcome.html)
+to this repository. Treat items here as requirements unless [architecture.md](architecture.md) says otherwise.
+
+## Security
+- **Accounts:** separate AWS accounts per environment (dev, staging, prod) under AWS Organizations.
+- **Identity:** CI/CD uses GitHub Actions OIDC roles — no long-lived access keys. Humans use IAM Identity Center.
+- **Least privilege:** one IAM role per Lambda; scope actions and resource ARNs (e.g. `s3:PutObject` on
+  `arn:aws:s3:::<raw-bucket>/provider=sec_edgar/*`). The ingestion role cannot delete raw objects.
+- **Secrets:** Store deployed secrets as Standard Parameter Store `SecureString` parameters encrypted with the
+  AWS-managed `aws/ssm` key; application configuration contains only parameter names or ARNs. Scope reads
+  to exact parameter ARNs and verify effective access, including path and history reads. The shared AWS-managed
+  key provides less independent key-policy control than a customer-managed key. Create and rotate values out
+  of band, not through Terraform state, logs or command-line arguments; document and test credential rotation.
+  Cache secrets in memory with a bounded lifetime.
+- **Encryption:** Use SSE-S3 for S3, SSE-SQS for SQS, and service-default or AWS-managed encryption for
+  other services where supported. Do not provision customer-managed KMS keys. AWS-managed or AWS-owned KMS
+  keys may still be used by services, including Parameter Store `SecureString`. Use TLS in transit.
+- **Configuration:** Use Standard Parameter Store `String` for non-secret settings; `String` values are not
+  encrypted by Parameter Store. Use standard throughput unless higher throughput is justified and approved.
+- **Network:** Aurora in private subnets; Lambdas that need DB access run in VPC with VPC endpoints.
+- **Data integrity:** S3 versioning + conditional writes; consider S3 Object Lock (governance mode) for raw data.
+- **Detection:** CloudTrail (org trail), GuardDuty, Security Hub, IAM Access Analyzer.
+- **Supply chain:** pin dependencies, scan with `pip-audit` and Dependabot; sign Lambda code (optional).
+
+## Reliability
+- Every async path has a DLQ, a redrive policy, and an alarm on DLQ depth > 0.
+- Handlers are idempotent; use natural/content keys and conditional writes, or Powertools Idempotency
+  (DynamoDB-backed) for handlers with side effects that cannot be made naturally idempotent.
+- Retries with exponential backoff and jitter for provider calls; respect provider rate limits.
+- Connect workflow stages with events and queues rather than chaining Lambdas directly; split long work
+  into bounded, retry-safe items.
+- Aurora: automated backups, point-in-time recovery, deletion protection in prod; test restores.
+- Set Lambda reserved concurrency for consumers that hit rate-limited providers or the database.
+
+## Performance efficiency
+- `arm64` (Graviton) Lambdas; right-size memory with AWS Lambda Power Tuning.
+- Initialize clients outside the handler; keep deployment packages small; avoid heavy imports at module scope.
+- RDS Proxy (or Data API) to avoid exhausting DB connections from concurrent Lambdas.
+
+## Cost optimization
+- AWS Budgets with alerts per environment; cost allocation tags (`project`, `environment`, `owner`, `cost-center`).
+- S3 lifecycle tiering for raw data; CloudWatch log retention set explicitly (e.g. 30 days dev, 365 prod).
+- Aurora Serverless v2 minimum capacity tuned per environment (allow scale-to-zero in dev if available).
+- LLM calls: per-run token budgets, caching of unchanged inputs, and thresholds so only meaningful changes
+  trigger research (see [investment-methodology.md](investment-methodology.md)).
+- Prefer VPC endpoints over NAT Gateway for AWS service traffic.
+
+## Operational excellence
+- Everything in Terraform; no console changes in staging/prod.
+- Structured logs, metrics, and traces per [observability.md](observability.md); dashboards and alarms as code.
+- Deploy with Lambda aliases and gradual traffic shifting (CodeDeploy) in prod; automatic rollback on alarms.
+- Runbooks for DLQ redrive, provider outage, and data backfill (add under `docs/runbooks/` as they arise).
+
+## Sustainability
+- Event-driven processing over polling; Graviton; avoid reprocessing unchanged data (content hashes).

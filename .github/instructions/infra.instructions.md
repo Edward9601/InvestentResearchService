@@ -1,0 +1,26 @@
+---
+applyTo: "infra/**"
+---
+
+# Infrastructure (Terraform) rules
+
+Full guide: [docs/aws-best-practices.md](../../docs/aws-best-practices.md).
+
+- One IAM role per Lambda with least-privilege, resource-scoped policies. No `*` actions or resources unless
+  AWS requires it (document why in a comment).
+- S3 buckets: Block Public Access on, versioning on, SSE-S3 default encryption, TLS-only bucket policy,
+  lifecycle rules for raw data tiering, access logging.
+- Use SQS-managed encryption (SSE-SQS) and service-default encryption where supported; do not
+  provision customer-managed KMS keys. AWS-managed or AWS-owned keys may still be used by services.
+- Store deployed secrets as Parameter Store `SecureString` using the AWS-managed `aws/ssm` key.
+  Scope reads to exact parameter ARNs, verify effective access, and manage values outside Terraform
+  state. Use standard parameters and standard throughput unless a documented need requires more.
+- Every SQS queue has a DLQ with a redrive policy and an alarm on DLQ depth. Queue visibility timeout ≥ 6×
+  the consuming Lambda timeout.
+- Every Lambda sets explicit timeout, memory, reserved/maximum concurrency where needed, log retention,
+  architecture `arm64`, and X-Ray tracing.
+- Aurora: private subnets only, encryption at rest, automated backups/PITR, deletion protection in production,
+  credentials managed by Parameter Store with a tested rotation procedure.
+- Tag every resource with `project`, `environment`, `owner`, `cost-center` (use provider `default_tags`).
+- Remote state in S3 with locking; no secrets in `.tfvars` committed to git.
+- Run `terraform fmt -check`, `terraform validate`, and a static scanner (e.g. `checkov`/`tfsec`) before finishing.
