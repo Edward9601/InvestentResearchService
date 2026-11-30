@@ -1,0 +1,16 @@
+[
+  {
+    "ticker": "AMD",
+    "cik": "0000002488",
+    "name": "ADVANCED MICRO DEVICES INC",
+    "verified_via": "https://data.sec.gov/submissions/CIK0000002488.json",
+    "verified_at": "2026-11-27T20:43:35.4095524Z"
+  },
+  {
+    "ticker": "RDDT",
+    "cik": "0001713445",
+    "name": "Reddit, Inc.",
+    "verified_via": "https://data.sec.gov/submissions/CIK0001713445.json",
+    "verified_at": "2026-11-27T20:43:35.8191211Z"
+  }
+]

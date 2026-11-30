@@ -1,83 +1,75 @@
 <!--
-Sync Impact Report
-Version change: unversioned scaffold -> 1.0.0
-Modified principles: None; this is the initial adoption.
-Principles established: Evidence and Data Provenance; Deterministic Finance and Bounded AI;
-  Reproducible, Immutable Research; Verification and Observability; Controlled Improvement.
-Added sections: Additional Constraints; Development Workflow.
-Removed sections: None.
-Follow-up TODO: Confirm the original ratification date.
+Sync Impact Report (temporary; remove before committing)
+Version change: 1.0.0 -> 2.0.0
+Modified principles: I-V retain their titles and now define Spec Kit evidence gates.
+Added sections: None.
+Removed sections: None. General coding rules are maintained in AGENTS.md.
+Governance: The constitution applies to Spec Kit and cannot override coding guidance.
+Follow-up TODOs: None.
 -->
 
 # Investment Research Engine Constitution
 
 ## Core Principles
 
-### I. Evidence and Data Provenance
-Every material research conclusion MUST be traceable to its source data, source provider,
-applicable reporting period, retrieval time, and validation status. Historical analysis and
-forecast evaluation MUST use only information available at the time being reconstructed.
-This preserves the integrity and auditability of research.
+### I. Point-in-Time Correctness
 
-### II. Deterministic Finance and Bounded AI
-Financial metrics and quantitative calculations MUST be produced by application code or dedicated
-quantitative models, not delegated to an LLM. AI MAY interpret validated results, synthesize
-evidence, and explain risks, but generated outputs MUST be structured and validated before use.
-This keeps numerical results reproducible while using AI for interpretation.
+Specs and plans affecting historical data MUST identify the decision-time cutoff and distinguish
+input data from later outcomes used in scoring. Plans MUST identify a check that detects
+look-ahead bias.
 
-### III. Reproducible, Immutable Research
-Research results MUST retain the relevant source references, assumptions, model and methodology
-versions, and creation time needed to explain and reproduce them. Forecasts and historical thesis
-versions MUST be preserved; new results MUST create new versions rather than silently overwrite
-prior beliefs or predictions.
+### II. Immutable History and Traceable Evidence
 
-### IV. Verification and Observability
-Changes MUST include tests appropriate to their behavior and risk, including unit tests for
-calculations and integration or pipeline tests for data boundaries they affect. Failures in data
-collection, validation, or research processing MUST be observable and MUST NOT be represented as
-successful results. These requirements make defects detectable and research operations diagnosable.
+Plans that change research data or artifacts MUST show how corrections preserve existing records
+and how a reviewer traces the affected results to their original evidence and versions.
 
-### V. Controlled Improvement
-Forecast errors and AI-generated lessons MUST NOT automatically change production methodology.
-Methodology changes MUST be versioned and evaluated against historical point-in-time data, compared
-with the prior version, and accepted only when documented evaluation demonstrates improvement.
-This prevents uncontrolled feedback loops and unsubstantiated self-modification.
+### III. Deterministic Analysis and Human-Controlled AI
 
-## Additional Constraints
+Specs that introduce or change AI MUST distinguish calculation from interpretation. Plans MUST
+identify how output and evidence are checked and, when methodology changes, how the
+[methodology approval gates](../../docs/investment-methodology.md) will be met.
 
-Data collection MUST respect source permissions and applicable usage restrictions. Secrets MUST
-not be committed to source control. Expensive AI operations MUST be reserved for research tasks
-that provide meaningful value; deterministic and event-driven processing MUST be preferred where
-it can meet the requirement.
+### IV. Retry-Safe Processing
 
-## Development Workflow
+Plans for ingestion or async processing MUST identify how to verify duplicate delivery and
+partial failures, and describe where unhandled failures go and how operators detect them.
 
-Each change MUST be scoped to a documented requirement and reviewed for consistency with these
-principles. Tests MUST cover changed behavior and relevant data, API, or persistence contracts.
-Before release, automated checks MUST pass, and any known failures or omitted checks MUST be
-reported rather than concealed.
+### V. Secure and Observable Operations
 
-Designs and implementations MUST preserve separation between ingestion, normalization, financial
-calculation, AI interpretation, forecasting, and evaluation. New abstractions or infrastructure
-MUST have a documented need; the proposed technology stack remains provisional and may evolve when
-the change is justified.
+Plans for a new or changed operational flow MUST identify permission and data-protection
+boundaries, applicable telemetry, and how to verify that sensitive data is kept out of logs
+and traces. Use the [observability guide](../../docs/observability.md) for telemetry requirements.
+
+## System and Research Constraints
+
+- Specs MUST stay within the research boundaries in [AGENTS.md](../../AGENTS.md). If a
+  capability depends on provider rights or regulatory review, state the prerequisite in the spec.
+- Plans MUST align with the [architecture](../../docs/architecture.md) and applicable
+  [AWS requirements](../../docs/aws-best-practices.md). Open decisions MUST remain explicit
+  until documented and reviewed.
+
+## Development and Review Workflow
+
+- Specs and plans MUST name the sources read and the constraints that informed decisions. Plans
+  MUST record the evidence for each applicable gate or explain why the gate does not apply.
+- Tasks MUST carry forward the checks, documentation updates, and approval dependencies that
+  the plan identifies. Code changes follow [AGENTS.md](../../AGENTS.md), including its
+  validation requirements and stop conditions.
 
 ## Governance
 
-This constitution governs project requirements, designs, implementation, and review. To amend it,
-contributors MUST submit a proposed change with its rationale and impact on existing work. The
-maintainers MUST review and approve the amendment, update the version and amendment date, and
-document any required migration or follow-up work. Changes that conflict with an existing
-principle MUST amend the constitution explicitly rather than silently bypassing it.
+- This constitution governs Spec Kit workflows and artifacts only. [AGENTS.md](../../AGENTS.md)
+  is authoritative for all coding sessions, including Spec Kit implementation. If the two
+  sources conflict, stop the affected decision and resolve the conflict before proceeding.
+- Amendments MUST be proposed in a pull request that explains the rationale, identifies affected
+  rules and workflows, and includes a transition plan when existing work is affected. A
+  repository maintainer MUST approve the change before merge.
+- Amendments MUST use semantic versioning: MAJOR for incompatible removals or redefinitions,
+  MINOR for additions or materially expanded guidance, and PATCH for non-semantic
+  clarifications. Each amendment MUST record its date without replacing the original
+  ratification date.
+- When a pull request implements Spec Kit artifacts, authors MUST link the relevant plan and
+  record evidence of compliance. Reviewers MUST verify that evidence before merge and block
+  unresolved violations of applicable gates.
 
-The constitution version follows semantic versioning: MAJOR for backward-incompatible governance
-or principle changes, MINOR for new principles or materially expanded guidance, and PATCH for
-clarifications and non-semantic refinements. The original ratification date is not recorded in the
-available project materials and requires confirmation.
-
-Contributors and reviewers MUST check relevant changes against this constitution. Reviews MUST
-verify that required tests and evidence are present, that historical forecasts remain immutable,
-and that AI or methodology changes follow the stated controls. Any exception MUST be explicit,
-justified, and approved by maintainers.
-
-**Version**: 1.0.0 | **Ratified**: TODO(RATIFICATION_DATE): original adoption date unknown | **Last Amended**: 2026-11-12
+**Version**: 2.0.0 | **Ratified**: 2026-11-23 | **Last Amended**: 2026-11-23

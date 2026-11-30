@@ -1,12 +1,12 @@
 {
-  "version": "1.2.4.dev0",
+  "version": "1.2.3",
   "integration_state_schema": 1,
   "installed_integrations": [
     "copilot"
   ],
   "integration_settings": {
     "copilot": {
-      "script": "sh",
+      "script": "py",
       "invoke_separator": "-"
     }
   },
