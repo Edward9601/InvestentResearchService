@@ -13,6 +13,8 @@ This is a proposed internal contract, not an implemented API.
 
 For each company and dataset, expose a safe outcome (`success`, `failed`, or `pending`), attempt count and mapped reason when applicable. Run status is `success` only if all items succeed; `partial_success` means at least one success and one failure; `failure` means no successes and at least one failure. A run with pending items remains `in_progress`.
 
+After all four scheduled items succeed, append one create-only scheduled-run success marker and emit a low-cardinality heartbeat metric. No partial or failed run may refresh the 26-hour staleness alarm.
+
 A success requires a complete captured response, verified object and immutable retrieval receipt, successful HTTP status, valid JSON and the expected CIK. Failures must be visible and allow recovery. Do not report a receipt before durable capture.
 
 An authorized operator can list a run's receipt IDs and their company, dataset, status, retrieval time, digest, size and object version; select a receipt to download its exact referenced object version to a local destination and verify SHA-256 and length. Reading evidence requires no SEC request. Access is read-only and independently scoped from the worker. Never expose raw payloads or contact details in routine logs or DLQ events.

@@ -1,0 +1,39 @@
+output "evidence_bucket_name" {
+  value = aws_s3_bucket.evidence.id
+}
+
+output "state_bucket_name" {
+  value = aws_s3_bucket.state.id
+}
+
+output "fetch_lambda_name" {
+  value = aws_lambda_function.fetch.function_name
+}
+
+output "processing_lambda_name" {
+  value = aws_lambda_function.processing.function_name
+}
+
+output "processing_queue_url" {
+  value = aws_sqs_queue.processing.id
+}
+
+output "fetch_dlq_url" {
+  value = aws_sqs_queue.fetch_dlq.id
+}
+
+output "processing_dlq_url" {
+  value = aws_sqs_queue.processing_dlq.id
+}
+
+output "scheduler_dlq_url" {
+  value = aws_sqs_queue.scheduler_dlq.id
+}
+
+output "alarms_topic_arn" {
+  value = aws_sns_topic.alarms.arn
+}
+
+output "evidence_role_arn" {
+  value = aws_iam_role.evidence.arn
+}

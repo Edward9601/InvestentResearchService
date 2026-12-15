@@ -4,7 +4,7 @@
 
 ## Goal and scope
 
-Deploy an event-driven fetch and processing pipeline to archive the SEC EDGAR company facts and primary submissions responses for AMD and RDDT in S3, initially by manual invocation and then on a daily schedule. This is a raw-evidence milestone: no PostgreSQL, Neon, normalized facts, price data, third-party vendor or provider-switch framework is required. The former 60-session, exchange-calendar and price-provider acceptance criteria no longer apply.
+Deploy an event-driven fetch and processing pipeline to archive the SEC EDGAR company facts and primary submissions responses for AMD and RDDT in S3, initially by manual invocation and then on a Monday-to-Friday schedule. This is a raw-evidence milestone: no PostgreSQL, Neon, normalized facts, price data, third-party vendor or provider-switch framework is required. The former 60-session, exchange-calendar and price-provider acceptance criteria no longer apply.
 
 ## Flow
 
@@ -19,8 +19,14 @@ See [data model](./data-model.md), [contract](./contracts/ingestion.md) and [tas
 
 ## Infrastructure and safeguards
 
-- Terraform-managed Lambda, EventBridge Scheduler, versioned S3, scoped IAM, SQS failure handling, CloudWatch logs/metrics/alarms and cost alerts. Use SSE-S3 for archive, state and access-log buckets, SSE-SQS for DLQs, and service-default encryption for other services. Do not provision customer-managed KMS keys. Preserve state locking and protection; verify the approved account's effective controls before deployment.
-- Use Standard Parameter Store `String` for non-secret configuration and standard throughput. Restrict reads to exact parameter ARNs and omit the contact address from logs and Terraform state; provision that value out of band. SEC requires no secret. If a future workflow requires secrets, use `SecureString` with the AWS-managed `aws/ssm` key, never plaintext `String`, and manage secret values outside Terraform state. AWS-managed and AWS-owned keys are allowed; they are not customer-managed keys.
+- Terraform-managed Lambda, EventBridge Scheduler, versioned S3, scoped IAM, SQS failure handling, CloudWatch logs/metrics/alarms and cost alerts. Use SSE-S3 for archive, state and access-log buckets, and SSE-SQS for queues. The dedicated notification SNS topic omits SNS KMS encryption because CloudWatch and AWS Budgets cannot publish to `alias/aws/sns`; customer-managed KMS keys are prohibited. This approved exception is limited to operational and budget metadata, with source-scoped publish permissions and out-of-band email subscriptions. Preserve state locking and protection; verify the approved account's effective controls before deployment.
+- Pass non-secret bucket names, Scheduler role/DLQ ARNs and response/rate limits to the Lambdas
+  as Terraform-managed environment variables. Provision the contact-bearing SEC User-Agent out
+  of band as a Standard `SecureString` with the AWS-managed `aws/ssm` key; restrict fetch-role
+  access to its exact parameter ARN and omit the value from logs and Terraform state. The public
+  SEC data APIs require no API key. Any future secret also belongs in `SecureString`, never
+  plaintext `String`. AWS-managed and AWS-owned keys are allowed; they are not customer-managed
+  keys.
 - Keep S3 Block Public Access, TLS-only policies, checksums and access logging. Enforce `If-None-Match: *` conditional creation for raw objects, receipts, run-scope bindings and outcome markers in bucket policy; explicitly deny runtime roles `DeleteObject` and `DeleteObjectVersion` on those prefixes. Deny unconditional overwrites even when a client bypasses the application. The operational rate state is a separate mutable prefix, not historical evidence. Initialize it before activation, enforce conditional compare-and-swap for updates, restrict its writer and deny its deletion; prevent processor and evidence roles from mutating it. Test effective IAM/bucket-policy denials, including overwrite without the header and version deletion; document that privileged administrators remain outside the runtime boundary.
 - Configure bounded response size and runtime/memory for both SEC datasets; do not truncate a body and call it archived. Choose limits based on representative sizes before live activation and surface breaches. Keep archives and receipts append-only.
 - Use a descriptive User-Agent with contact address, held in configuration and omitted from logs. SEC APIs do not require API keys. Do not include credentials, full payloads or untrusted error text in logs, traces, event or DLQ contents.
@@ -29,7 +35,11 @@ See [data model](./data-model.md), [contract](./contracts/ingestion.md) and [tas
 
 ## Decisions and approval gates
 
-- SEC company facts and primary submissions, AMD/RDDT, S3-first, receipt-triggered SQS processing, Standard Parameter Store, and no customer-managed KMS keys are selected by the maintainer. AWS-managed and AWS-owned keys remain allowed. Daily scheduling is a proposed default, configurable before activation.
+- SEC company facts and primary submissions, AMD/RDDT, S3-first, receipt-triggered SQS processing,
+  Terraform-managed environment configuration, a SecureString User-Agent, and no customer-managed
+  KMS keys are selected by the maintainer. AWS-managed and AWS-owned keys remain allowed. Daily
+  scheduling is a proposed default, configurable before activation.
+- On 2026-12-06, the maintainer approved a dedicated notification SNS topic without SNS KMS encryption to avoid customer-managed key cost and the AWS-managed-key publishing limitation. Email subscriptions are out of band and never stored in Terraform state. The existing billing topic is not reused unless its subscription is separately confirmed.
 - Before adding any new runtime dependency, obtain approval under [AGENTS.md](../../AGENTS.md). Prefer the standard library and already approved components when suitable; the old ADR approves only its explicitly listed local dependency groups, not a live transport.
 - Confirm SEC's current official access and use guidance for this collection and retention before enabling live collection. This is a focused SEC check, **not** a search for another provider, a paid plan, or a requirement to obtain commercial-vendor archival rights.
 - Before provisioning or live SEC collection, obtain explicit approval and confirm account/region, verified CIK mappings, contact User-Agent, cost envelope, notification route, effective IAM and recovery/teardown runbook. The maintainer separately approved up to two manual read-only submissions requests to verify the T003 mappings before those deployment prerequisites; this does not authorize deployment or collection. Do not use real credentials or call external APIs during offline tests.

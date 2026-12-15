@@ -24,6 +24,31 @@ The [SEC plan](../specs/001-ingest-market-data/plan.md) defines rate limiting,
 recovery and evidence access. The architecture below remains a proposed later
 expansion, not a deployment prerequisite.
 
+### SEC infrastructure controls
+
+`infra/` defines the approved design but does not provision it. The Terraform configuration includes:
+
+- Separate fetch, processing, evidence-reader and Scheduler execution IAM roles.
+- Versioned SSE-S3 evidence and state buckets, public-access blocks, TLS-only policies and access logs.
+- Create-only evidence prefixes, including full scheduled-run success markers, and runtime deletion denies for objects and object versions.
+- A separate mutable rate-state prefix in the state bucket.
+- State-bucket noncurrent versions expire after 30 days; incomplete multipart uploads expire after 7 days.
+- Three independent alarmed DLQs, a Scheduler target-error alarm and a 26-hour stale-run alarm.
+- A scheduled-run heartbeat is anchored to one immutable marker created only after all four item-success markers exist; retries reuse its timestamp and cannot move the stale-run window forward.
+- The contact-bearing SEC User-Agent is the only SSM configuration. It uses exact-ARN
+  fetch access; bucket names, Scheduler ARNs and response/rate limits are Lambda environment
+  variables populated directly from Terraform resources and variables.
+- Terraform creates a dedicated SNS alert topic for DLQ alarms and budget notices. Its policy limits publishing to approved CloudWatch alarms and AWS Budgets in this account; the email subscription is created out of band and is not stored in Terraform state.
+- The notification topic omits SNS KMS encryption because CloudWatch and AWS Budgets cannot publish to `alias/aws/sns`, while customer-managed keys are prohibited. This narrow exception is limited to operational and budget metadata; it never carries SEC payloads, contact values, credentials or customer data.
+- SSE-SQS queues, a processing visibility timeout of 185 seconds, redrive after five receives and batch-item
+  failure reporting.
+- Disabled Scheduler schedules by default and a $10/month cost alert threshold; the alert does not cap spending.
+- Remote-state bootstrap with bucket versioning, SSE-S3 and TLS-only protection.
+
+Deployment and live activation are blocked on explicit maintainer approval. The repository does not contain
+account IDs or live contact values. Operational commands and recovery are in
+[the SEC runbook](runbooks/sec-ingestion.md).
+
 ## 1. Principles
 
 - Serverless and event-driven: pay per use, scale to zero, no servers to patch. Split long work into
@@ -66,8 +91,8 @@ EventBridge Scheduler -> Lambda: ingest-<provider> -> S3 raw object + receipt
 | Raw storage | S3 | Content-addressed keys, conditional writes, SSE-S3, versioning, lifecycle to Glacier |
 | Normalized storage | Aurora PostgreSQL Serverless v2 | Accessed via RDS Proxy (or RDS Data API — open decision) |
 | Secrets | SSM Parameter Store `SecureString` | AWS-managed `aws/ssm` key; scoped access and tested rotation |
-| Config | SSM Parameter Store `String`, Lambda env vars (non-secret) | Standard parameters and throughput by default |
-| Encryption | Service-managed and AWS-managed keys | SSE-S3, SSE-SQS and service defaults; no customer-managed KMS keys |
+| Config | Lambda env vars (non-secret), SSM `SecureString` (secret) | Terraform supplies exact resource references and limits; only the SEC contact-bearing User-Agent uses SSM |
+| Encryption | Service-managed and AWS-managed keys | SSE-S3, SSE-SQS and service defaults; no customer-managed KMS keys. Dedicated notification SNS topic is the documented no-KMS exception. |
 | Observability | CloudWatch Logs (JSON), Metrics (EMF), X-Ray, Alarms | Via AWS Lambda Powertools |
 | API | API Gateway HTTP API + Lambda | Auth: IAM or Cognito JWT (open decision) |
 | LLM | OpenAI API (provisional) or Amazon Bedrock | Open decision; calls behind an interface |
@@ -82,7 +107,9 @@ EventBridge Scheduler -> Lambda: ingest-<provider> -> S3 raw object + receipt
    and creates an immutable retrieval receipt.
 3. A receipt-created event sends a reference to SQS. A processing Lambda verifies the response and records
    the outcome; the initial SEC milestone does not normalize data.
-4. Failed work retries with backoff; exhausted failures reach the appropriate DLQ and raise an alarm.
+4. Once all four scheduled items succeed, processing creates one immutable run-success marker and emits a
+   heartbeat used by the 26-hour staleness alarm.
+5. Failed work retries with backoff; exhausted failures reach the appropriate DLQ and raise an alarm.
 
 ### 3.2 Normalization
 1. Future normalization consumes retained retrieval receipts through a queue.

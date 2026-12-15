@@ -51,12 +51,15 @@ fields @timestamp, provider, sha256
 ```
 
 ## Metrics
-Use Powertools `Metrics` (CloudWatch Embedded Metric Format — no extra API calls).
-Namespace `ResearchEngine`; dimensions `service`, `environment`, and low-cardinality keys only
+Use Powertools `Metrics` or CloudWatch Embedded Metric Format (no extra API calls).
+Namespace `ResearchEngine` or a workflow namespace such as `ResearchEngine/SEC`; dimensions `service`, `environment`, and low-cardinality keys only
 (`provider`, `dataset` — never `security_id` or `s3_key`).
 
 Starter metrics: `RawDocumentsStored`, `RawDocumentsDuplicate`, `ProviderRequestFailed`,
 `NormalizationRejected`, `LlmTokensUsed`, `LlmCostUsd`, `ForecastsCreated`, `ForecastsEvaluated`.
+The SEC collector emits `ScheduledRunHeartbeat` only after every scheduled company/dataset item has a
+success marker. A one-time activation baseline starts the rolling 26-hour stale-run alarm; replayed
+heartbeats retain the immutable completion timestamp, and partial runs do not refresh it.
 
 ## Tracing
 Use Powertools `Tracer` (X-Ray) on handlers and outbound calls (providers, S3, DB, LLM).

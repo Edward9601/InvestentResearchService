@@ -18,8 +18,15 @@ to this repository. Treat items here as requirements unless [architecture.md](ar
 - **Encryption:** Use SSE-S3 for S3, SSE-SQS for SQS, and service-default or AWS-managed encryption for
   other services where supported. Do not provision customer-managed KMS keys. AWS-managed or AWS-owned KMS
   keys may still be used by services, including Parameter Store `SecureString`. Use TLS in transit.
-- **Configuration:** Use Standard Parameter Store `String` for non-secret settings; `String` values are not
-  encrypted by Parameter Store. Use standard throughput unless higher throughput is justified and approved.
+  The dedicated SEC notification SNS topic is the sole approved exception to SNS KMS encryption:
+  CloudWatch and AWS Budgets cannot publish to a topic encrypted with `alias/aws/sns`, and this
+  project does not provision customer-managed keys. Scope its publish policy to those services,
+  this account and the approved alarm/budget ARNs. Keep messages to operational and budget metadata;
+  never publish SEC payloads, contact values, credentials or customer data. Create recipient
+  subscriptions out of band to keep email addresses out of Terraform state.
+- **Configuration:** Prefer Lambda environment variables for Terraform-owned non-secret deployment
+  settings and exact resource references. Use Parameter Store only for values that require
+  controlled secret storage or out-of-band rotation.
 - **Network:** Aurora in private subnets; Lambdas that need DB access run in VPC with VPC endpoints.
 - **Data integrity:** S3 versioning + conditional writes; consider S3 Object Lock (governance mode) for raw data.
 - **Detection:** CloudTrail (org trail), GuardDuty, Security Hub, IAM Access Analyzer.

@@ -79,7 +79,9 @@ As the maintainer, I want to identify and retrieve the original response and its
 - S3 raw archival is the first deliverable. PostgreSQL normalization, normalized read APIs, historical point-in-time queries, stock prices, company profiles, additional providers and full filing documents are later work, not prerequisites.
 - The initial submission endpoint is a snapshot, not an assurance of complete historical filing coverage. Later normalized facts must record valid time and actual knowledge time and link back to evidence.
 - The operator supplies a descriptive SEC contact User-Agent and confirms the CIK mappings, AWS account, region, costs and notification route before live activation.
-- Configuration uses Standard Parameter Store; no customer-managed KMS keys are provisioned. AWS-managed or AWS-owned keys remain allowed, including for any future `SecureString` secrets.
+- Non-secret deployment configuration uses Lambda environment variables. The contact-bearing
+  User-Agent uses Standard Parameter Store `SecureString`; no customer-managed KMS keys are
+  provisioned. AWS-managed or AWS-owned keys remain allowed.
 
 ### Sources and Constraints
 

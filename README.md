@@ -64,6 +64,22 @@ Details: [docs/architecture.md](docs/architecture.md).
 Data provenance · point-in-time accuracy · reproducibility · immutable forecasts · separation of responsibilities ·
 controlled AI behavior · cost awareness. See [AGENTS.md](AGENTS.md#2-non-negotiable-invariants).
 
+## SEC raw archive operations
+
+The SEC raw-archive milestone is defined in Terraform. [T013](specs/001-ingest-market-data/tasks.md)
+requires approval before isolated provisioning and a manual SEC smoke; recurring collection
+remains disabled until separate T015 approval. Configured defaults are 25 MiB per response,
+1 request/second and a $10/month cost alert threshold. The alert does not cap spending.
+
+The contact-bearing User-Agent must be supplied out of band as a Parameter Store `SecureString`;
+keep its value out of chat, Terraform state and logs. See the [SEC guidance and CIK evidence](specs/001-ingest-market-data/sec-compliance.md),
+[quickstart](specs/001-ingest-market-data/quickstart.md), [runbook](docs/runbooks/sec-ingestion.md)
+and [validation status](docs/validation/sec-t011-t012.md).
+Terraform supplies the evidence/state bucket names, Scheduler role/DLQ ARNs and response/rate
+limits directly as Lambda environment variables.
+Alarm and budget email subscriptions are created out of band from the dedicated SNS topic, so
+recipient addresses do not enter Terraform state.
+
 ## Scope and non-goals (initial)
 
 Out of scope: automated trading, brokerage execution, discretionary portfolio management, real-time/high-frequency

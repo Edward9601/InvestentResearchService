@@ -13,7 +13,23 @@ Checklist for adding a provider, plus known candidates. Confirm licensing before
 
 ## First milestone: SEC EDGAR
 
-The selected first source is SEC EDGAR company facts and primary submissions for AMD and RDDT, archived as raw responses in S3. See the [feature specification](../specs/001-ingest-market-data/spec.md). This is not a price feed; commercial price-provider research is deferred. Check the SEC's current official access and use guidance before activation, including the User-Agent and fair-access policy. The SEC APIs do not require an API key. The initial submissions response can reference older files; collecting those and full filing documents is deferred.
+Archive SEC company facts and primary submissions JSON for AMD and RDDT as raw, point-in-time
+responses in S3. This source is not a price feed. The primary submissions response may point
+to older files; those files and complete filing documents are outside this milestone.
+
+The [SEC source and access evidence](../specs/001-ingest-market-data/sec-compliance.md) records
+validated CIKs and official guidance. The public APIs require no API key. The collector is configured for
+1 request/second, within the SEC's user-wide 10 requests/second ceiling only when other
+clients are accounted for. Provision the descriptive contact-bearing User-Agent out of band
+as a Standard Parameter Store `SecureString` at `/research-engine/sec/user-agent`; do not
+place its value in Terraform state, logs or receipts. Terraform supplies non-secret bucket names,
+Scheduler ARNs and limits as Lambda environment variables. Recheck SEC access guidance before
+activation.
+
+[T013](../specs/001-ingest-market-data/tasks.md) gates isolated provisioning and live smoke;
+recurring activation requires a successful smoke and separate T015 approval. See the
+[quickstart](../specs/001-ingest-market-data/quickstart.md) and [runbook](runbooks/sec-ingestion.md)
+for setup, evidence retrieval, recovery and teardown.
 
 ## Adding a provider (definition of done)
 - [ ] Terms of use reviewed: storage, retention, redistribution, rate limits. Recorded in this file.

@@ -1,0 +1,267 @@
+data "aws_iam_policy_document" "fetch_assume" {
+  statement {
+    actions = ["sts:AssumeRole"]
+    principals {
+      type        = "Service"
+      identifiers = ["lambda.amazonaws.com"]
+    }
+  }
+}
+
+data "aws_iam_policy_document" "processing_assume" {
+  statement {
+    actions = ["sts:AssumeRole"]
+    principals {
+      type        = "Service"
+      identifiers = ["lambda.amazonaws.com"]
+    }
+  }
+}
+
+data "aws_iam_policy_document" "evidence_assume" {
+  statement {
+    actions = ["sts:AssumeRole"]
+    principals {
+      type        = "AWS"
+      identifiers = ["arn:${local.partition}:iam::${local.account_id}:root"]
+    }
+  }
+}
+
+resource "aws_iam_role" "fetch" {
+  name               = "${var.name_prefix}-${var.environment}-fetch"
+  assume_role_policy = data.aws_iam_policy_document.fetch_assume.json
+  tags               = merge(local.common_tags, { purpose = "sec-fetch-runtime" })
+}
+
+resource "aws_iam_role" "processing" {
+  name               = "${var.name_prefix}-${var.environment}-processing"
+  assume_role_policy = data.aws_iam_policy_document.processing_assume.json
+  tags               = merge(local.common_tags, { purpose = "sec-processing-runtime" })
+}
+
+resource "aws_iam_role" "evidence" {
+  name               = "${var.name_prefix}-${var.environment}-evidence"
+  assume_role_policy = data.aws_iam_policy_document.evidence_assume.json
+  tags               = merge(local.common_tags, { purpose = "read-only-evidence" })
+}
+
+resource "aws_iam_role_policy_attachment" "fetch_basic" {
+  role       = aws_iam_role.fetch.name
+  policy_arn = "arn:${local.partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+
+resource "aws_iam_role_policy_attachment" "fetch_xray" {
+  role       = aws_iam_role.fetch.name
+  policy_arn = "arn:${local.partition}:iam::aws:policy/AWSXRayDaemonWriteAccess"
+}
+
+resource "aws_iam_role_policy_attachment" "processing_basic" {
+  role       = aws_iam_role.processing.name
+  policy_arn = "arn:${local.partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+
+resource "aws_iam_role_policy_attachment" "processing_xray" {
+  role       = aws_iam_role.processing.name
+  policy_arn = "arn:${local.partition}:iam::aws:policy/AWSXRayDaemonWriteAccess"
+}
+
+data "aws_iam_policy_document" "fetch" {
+  statement {
+    sid     = "ReadExactSECUserAgent"
+    actions = ["ssm:GetParameter"]
+    resources = [
+      "arn:${local.partition}:ssm:${var.aws_region}:${local.account_id}:parameter/research-engine/sec/user-agent"
+    ]
+  }
+
+  # The AWS-managed SSM key ARN is not managed by Terraform; constrain decryption to this parameter via SSM.
+  statement {
+    sid       = "DecryptSecureSECUserAgent"
+    actions   = ["kms:Decrypt"]
+    resources = ["*"]
+
+    condition {
+      test     = "StringEquals"
+      variable = "kms:ViaService"
+      values   = ["ssm.${var.aws_region}.${data.aws_partition.current.dns_suffix}"]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "kms:EncryptionContext:PARAMETER_ARN"
+      values = [
+        "arn:${local.partition}:ssm:${var.aws_region}:${local.account_id}:parameter/research-engine/sec/user-agent"
+      ]
+    }
+  }
+
+  statement {
+    sid     = "ArchiveConditionalEvidenceWrites"
+    actions = ["s3:PutObject", "s3:GetObject", "s3:GetObjectVersion"]
+    resources = [
+      "${aws_s3_bucket.evidence.arn}/raw/*",
+      "${aws_s3_bucket.evidence.arn}/receipts/*",
+      "${aws_s3_bucket.evidence.arn}/run-scope/*",
+      "${aws_s3_bucket.evidence.arn}/outcomes/*",
+      "${aws_s3_bucket.evidence.arn}/item-success/*"
+    ]
+  }
+
+  statement {
+    sid       = "ListEvidenceBucket"
+    actions   = ["s3:ListBucket", "s3:ListBucketVersions"]
+    resources = [aws_s3_bucket.evidence.arn]
+
+    condition {
+      test     = "StringLike"
+      variable = "s3:prefix"
+      values   = ["receipts/*"]
+    }
+  }
+
+  # Prefix listings distinguish absent outcomes and success markers without reading object bodies.
+  statement {
+    sid       = "ListOutcomeAndSuccessEvidence"
+    actions   = ["s3:ListBucket"]
+    resources = [aws_s3_bucket.evidence.arn]
+
+    condition {
+      test     = "StringLike"
+      variable = "s3:prefix"
+      values   = ["outcomes/*", "item-success/*"]
+    }
+  }
+
+  statement {
+    sid       = "MutableRateStateOnly"
+    actions   = ["s3:GetObject", "s3:GetObjectVersion", "s3:PutObject"]
+    resources = ["${aws_s3_bucket.state.arn}/rate-state/*"]
+  }
+
+  statement {
+    sid       = "MutableRunScopeState"
+    actions   = ["s3:GetObject", "s3:GetObjectVersion", "s3:PutObject"]
+    resources = ["${aws_s3_bucket.state.arn}/run-scope/*"]
+  }
+
+  statement {
+    sid       = "FetchFailureDestination"
+    actions   = ["sqs:SendMessage"]
+    resources = [aws_sqs_queue.fetch_dlq.arn]
+  }
+
+  statement {
+    sid = "DeferredOneTimeSchedulerControl"
+    actions = [
+      "scheduler:CreateSchedule",
+      "scheduler:GetSchedule",
+      "scheduler:UpdateSchedule",
+      "scheduler:DeleteSchedule"
+    ]
+    resources = [
+      "arn:${local.partition}:scheduler:${var.aws_region}:${local.account_id}:schedule/default/sec-retry-*"
+    ]
+  }
+
+  statement {
+    sid       = "PassSchedulerExecutionRole"
+    actions   = ["iam:PassRole"]
+    resources = [aws_iam_role.scheduler_execution.arn]
+
+    condition {
+      test     = "StringEquals"
+      variable = "iam:PassedToService"
+      values   = ["scheduler.amazonaws.com"]
+    }
+  }
+}
+
+resource "aws_iam_role_policy" "fetch" {
+  name   = "sec-fetch-least-privilege"
+  role   = aws_iam_role.fetch.id
+  policy = data.aws_iam_policy_document.fetch.json
+}
+
+data "aws_iam_policy_document" "processing" {
+  statement {
+    sid     = "ReadReceiptAndRawEvidence"
+    actions = ["s3:GetObject", "s3:GetObjectVersion"]
+    resources = [
+      "${aws_s3_bucket.evidence.arn}/receipts/*",
+      "${aws_s3_bucket.evidence.arn}/raw/*"
+    ]
+  }
+
+  statement {
+    sid     = "WriteProcessingEvidence"
+    actions = ["s3:PutObject", "s3:GetObject", "s3:GetObjectVersion"]
+    resources = [
+      "${aws_s3_bucket.evidence.arn}/outcomes/*",
+      "${aws_s3_bucket.evidence.arn}/item-success/*"
+    ]
+  }
+
+  statement {
+    sid       = "CreateScheduledRunSuccessMarker"
+    actions   = ["s3:PutObject"]
+    resources = ["${aws_s3_bucket.evidence.arn}/scheduled-run-success/*"]
+  }
+
+  statement {
+    sid       = "ReadScheduledRunSuccessMarker"
+    actions   = ["s3:GetObject"]
+    resources = ["${aws_s3_bucket.evidence.arn}/scheduled-run-success/*"]
+  }
+
+  statement {
+    sid       = "ListItemSuccessMarkers"
+    actions   = ["s3:ListBucket"]
+    resources = [aws_s3_bucket.evidence.arn]
+
+    condition {
+      test     = "StringLike"
+      variable = "s3:prefix"
+      values   = ["item-success/*"]
+    }
+  }
+
+  statement {
+    sid = "ConsumeProcessingQueue"
+    actions = [
+      "sqs:ReceiveMessage",
+      "sqs:DeleteMessage",
+      "sqs:GetQueueAttributes",
+      "sqs:ChangeMessageVisibility"
+    ]
+    resources = [aws_sqs_queue.processing.arn]
+  }
+
+}
+
+resource "aws_iam_role_policy" "processing" {
+  name   = "sec-processing-least-privilege"
+  role   = aws_iam_role.processing.id
+  policy = data.aws_iam_policy_document.processing.json
+}
+
+data "aws_iam_policy_document" "evidence" {
+  statement {
+    sid     = "ReadImmutableEvidenceOnly"
+    actions = ["s3:GetObject", "s3:GetObjectVersion", "s3:ListBucket", "s3:ListBucketVersions"]
+    resources = [
+      aws_s3_bucket.evidence.arn,
+      "${aws_s3_bucket.evidence.arn}/receipts/*",
+      "${aws_s3_bucket.evidence.arn}/raw/*",
+      "${aws_s3_bucket.evidence.arn}/outcomes/*",
+      "${aws_s3_bucket.evidence.arn}/item-success/*",
+      "${aws_s3_bucket.evidence.arn}/scheduled-run-success/*"
+    ]
+  }
+}
+
+resource "aws_iam_role_policy" "evidence" {
+  name   = "read-only-sec-evidence"
+  role   = aws_iam_role.evidence.id
+  policy = data.aws_iam_policy_document.evidence.json
+}

@@ -12,6 +12,10 @@ Full guide: [docs/aws-best-practices.md](../../docs/aws-best-practices.md).
   lifecycle rules for raw data tiering, access logging.
 - Use SQS-managed encryption (SSE-SQS) and service-default encryption where supported; do not
   provision customer-managed KMS keys. AWS-managed or AWS-owned keys may still be used by services.
+  The dedicated SEC notification SNS topic is an approved exception: omit SNS KMS encryption
+  because CloudWatch and AWS Budgets cannot publish to `alias/aws/sns`. Restrict its policy to
+  those services and this account, limit messages to operational/budget metadata, and manage
+  email subscriptions out of band so recipient addresses stay out of Terraform state.
 - Store deployed secrets as Parameter Store `SecureString` using the AWS-managed `aws/ssm` key.
   Scope reads to exact parameter ARNs, verify effective access, and manage values outside Terraform
   state. Use standard parameters and standard throughput unless a documented need requires more.

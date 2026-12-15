@@ -1,0 +1,93 @@
+resource "aws_cloudwatch_log_group" "fetch" {
+  name              = "/aws/lambda/${var.name_prefix}-${var.environment}-fetch"
+  retention_in_days = 30
+  tags              = local.common_tags
+}
+
+resource "aws_cloudwatch_log_group" "processing" {
+  name              = "/aws/lambda/${var.name_prefix}-${var.environment}-processing"
+  retention_in_days = 30
+  tags              = local.common_tags
+}
+
+resource "aws_lambda_function" "fetch" {
+  filename         = var.lambda_package_path
+  source_code_hash = filebase64sha256(var.lambda_package_path)
+  function_name    = "${var.name_prefix}-${var.environment}-fetch"
+  role             = aws_iam_role.fetch.arn
+  handler          = "research_engine.handlers.sec_fetch.fetch_handler"
+  runtime          = "python3.13"
+  architectures    = ["arm64"]
+  timeout          = 60
+  memory_size      = 512
+
+  reserved_concurrent_executions = 1
+
+  tracing_config {
+    mode = "Active"
+  }
+
+  environment {
+    variables = {
+      SEC_RAW_BUCKET_NAME         = aws_s3_bucket.evidence.id
+      SEC_STATE_BUCKET_NAME       = aws_s3_bucket.state.id
+      SEC_SCHEDULER_ROLE_ARN      = aws_iam_role.scheduler_execution.arn
+      SEC_SCHEDULER_DLQ_ARN       = aws_sqs_queue.scheduler_dlq.arn
+      SEC_MAX_RESPONSE_BYTES      = tostring(var.max_response_bytes)
+      SEC_MAX_REQUESTS_PER_SECOND = tostring(var.max_requests_per_second)
+    }
+  }
+
+  depends_on = [aws_cloudwatch_log_group.fetch]
+
+  tags = merge(local.common_tags, { purpose = "sec-fetch" })
+}
+
+resource "aws_lambda_function_event_invoke_config" "fetch" {
+  function_name                = aws_lambda_function.fetch.function_name
+  maximum_event_age_in_seconds = 3600
+  maximum_retry_attempts       = 2
+
+  destination_config {
+    on_failure {
+      destination = aws_sqs_queue.fetch_dlq.arn
+    }
+  }
+}
+
+resource "aws_lambda_function" "processing" {
+  filename         = var.lambda_package_path
+  source_code_hash = filebase64sha256(var.lambda_package_path)
+  function_name    = "${var.name_prefix}-${var.environment}-processing"
+  role             = aws_iam_role.processing.arn
+  handler          = "research_engine.handlers.sec_process.process_sqs_handler"
+  runtime          = "python3.13"
+  architectures    = ["arm64"]
+  timeout          = 30
+  memory_size      = 512
+
+  reserved_concurrent_executions = 1
+
+  tracing_config {
+    mode = "Active"
+  }
+
+  environment {
+    variables = {
+      APP_ENV             = var.environment
+      SEC_RAW_BUCKET_NAME = aws_s3_bucket.evidence.id
+    }
+  }
+
+  depends_on = [aws_cloudwatch_log_group.processing]
+
+  tags = merge(local.common_tags, { purpose = "sec-processing" })
+}
+
+resource "aws_lambda_event_source_mapping" "processing" {
+  event_source_arn                   = aws_sqs_queue.processing.arn
+  function_name                      = aws_lambda_function.processing.arn
+  batch_size                         = 10
+  maximum_batching_window_in_seconds = 5
+  function_response_types            = ["ReportBatchItemFailures"]
+}
