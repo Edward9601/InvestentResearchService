@@ -11,6 +11,7 @@ from botocore.config import Config  # type: ignore[import-untyped]
 
 from research_engine.core.archive import S3ListingStore
 from research_engine.core.config import Settings
+from research_engine.core.logging import get_logger, run_log_id
 from research_engine.core.sec_client import HttpTransport, SecClient, UrllibTlsTransport
 from research_engine.core.sec_ingestion import (
     RunScopeConflict,
@@ -19,6 +20,8 @@ from research_engine.core.sec_ingestion import (
     parse_fetch_event,
 )
 from research_engine.core.sec_pipeline import Scheduler, fetch_company
+
+logger = get_logger(__name__)
 
 ssm_client = boto3.client("ssm", config=Config(retries={"max_attempts": 2, "mode": "standard"}))
 # boto3's untyped factory cannot expose these service-specific methods to Pylance.
@@ -57,10 +60,18 @@ def fetch_handler(
     return: A mapping containing the result of the fetch operation.
     """
     parsed_event = parse_fetch_event(event)
+    # A syntactically valid run ID can still contain caller-supplied sensitive data.
+    log_context = {
+        "company": parsed_event.company,
+        "origin": parsed_event.origin,
+        "run_log_id": run_log_id(parsed_event.run_id),
+    }
+    logger.info("sec_fetch_run_started", extra=log_context)
     config = load_ingestion_config(ssm, settings=settings)
     try:
         binding = bind_run_scope(s3, config.state_bucket_name, parsed_event)
     except RunScopeConflict as exc:
+        logger.warning("sec_fetch_run_scope_conflict", extra=log_context)
         return {"run_id": exc.args[0], "status": "run_scope_conflict"}
 
     bound_event = {"event": parsed_event.model_dump(mode="json"), "binding": binding.__dict__}
@@ -72,10 +83,9 @@ def fetch_handler(
         user_agent=config.sec_user_agent,
         transport=selected_transport,
         max_response_bytes=config.max_response_bytes,
-        max_attempts=1,
     )
     function_arn = getattr(context, "invoked_function_arn", "")
-    return fetch_company(
+    result = fetch_company(
         parsed_event,
         config=config,
         s3=s3,
@@ -86,6 +96,11 @@ def fetch_handler(
         scheduler_dlq_arn=config.scheduler_dlq_arn,
         now=datetime.now(UTC) if now is None else now,
     )
+    logger.info(
+        "sec_fetch_completed",
+        extra={**log_context, "status": result.get("status")},
+    )
+    return result
 
 
 def lambda_handler(event: Mapping[str, object], context: object) -> Mapping[str, object]:

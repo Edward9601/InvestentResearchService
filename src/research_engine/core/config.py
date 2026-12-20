@@ -32,10 +32,12 @@ ENVIRONMENT_FIELDS: Mapping[EnvironmentVariable, str] = {
     EnvironmentVariable.SEC_MAX_REQUESTS_PER_SECOND: "sec_max_requests_per_second",
 }
 
-APP_ENVIRONMENT_NAMES: tuple[EnvironmentVariable, ...] = (EnvironmentVariable.APP_ENV,)
-
 RAW_BUCKET_ENVIRONMENT_NAMES: tuple[EnvironmentVariable, ...] = (
     EnvironmentVariable.SEC_RAW_BUCKET_NAME,
+)
+
+STATE_BUCKET_ENVIRONMENT_NAMES: tuple[EnvironmentVariable, ...] = (
+    EnvironmentVariable.SEC_STATE_BUCKET_NAME,
 )
 
 SEC_INGESTION_ENVIRONMENT_NAMES: tuple[EnvironmentVariable, ...] = (

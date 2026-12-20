@@ -6,7 +6,7 @@ import hashlib
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, Protocol, cast
 
 from botocore.exceptions import ClientError  # type: ignore[import-untyped]
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt, ValidationError, model_validator
@@ -14,12 +14,14 @@ from pydantic import BaseModel, ConfigDict, Field, PositiveInt, ValidationError,
 from research_engine.core.config import (
     RAW_BUCKET_ENVIRONMENT_NAMES,
     SEC_INGESTION_ENVIRONMENT_NAMES,
+    STATE_BUCKET_ENVIRONMENT_NAMES,
     Settings,
     get_settings,
 )
 
 Dataset = Literal["companyfacts", "submissions"]
 Company = Literal["AMD", "RDDT"]
+RunOrigin = Literal["manual", "scheduled"]
 
 COMPANY_CIKS: Mapping[Company, str] = {
     "AMD": "0000002488",
@@ -28,6 +30,34 @@ COMPANY_CIKS: Mapping[Company, str] = {
 DATASETS: tuple[Dataset, Dataset] = ("companyfacts", "submissions")
 
 SEC_USER_AGENT_PARAMETER_NAME = "/research-engine/sec/user-agent"
+
+# Run IDs become S3 key segments; forbidding "/" and other separators keeps one run from
+# writing into another run's prefix. Scheduler IDs look like scheduled-2026-12-11T12:00:00Z.
+RUN_ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._:-]*$"
+
+
+def item_id_for(company: Company, dataset: Dataset) -> str:
+    """
+    Return the stable item ID used in receipt, outcome and success-marker keys.
+    param: company: The company for which the item ID is generated.
+    param: dataset: The dataset for which the item ID is generated.
+    return: The stable item ID string.
+    """
+    return f"{company.lower()}-{dataset}"
+
+
+def parse_item_id(item_id: str) -> tuple[Company, Dataset]:
+    """
+    Map an item ID back to its company and dataset.
+    param: item_id: The item ID to parse.
+    return: A tuple containing the company and dataset.
+    raises: ValueError if the item is not one of the admitted company/dataset pairs.
+    """
+    for company in COMPANY_CIKS:
+        for dataset in DATASETS:
+            if item_id == item_id_for(company, dataset):
+                return company, dataset
+    raise ValueError("unknown SEC item")
 
 
 class ConfigurationError(RuntimeError):
@@ -43,10 +73,11 @@ class FetchEvent(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    run_id: str = Field(min_length=1, max_length=128)
+    run_id: str = Field(min_length=1, max_length=128, pattern=RUN_ID_PATTERN)
     company: Company
     canonical_scope: tuple[Company, ...] = Field(min_length=1, max_length=2)
     datasets: tuple[Dataset, ...] = DATASETS
+    origin: RunOrigin = "manual"
 
     @model_validator(mode="after")
     def validate_scope(self) -> FetchEvent:
@@ -156,6 +187,7 @@ class RunScopeBinding:
 
     run_id: str
     canonical_scope: str
+    origin: RunOrigin | None
 
 
 def parse_fetch_event(raw_event: Mapping[str, object]) -> FetchEvent:
@@ -259,8 +291,33 @@ def load_raw_bucket_name(settings: Settings | None = None) -> str:
     return value
 
 
+def load_state_bucket_name(settings: Settings | None = None) -> str:
+    """
+    Load and validate the run-scope state bucket from Lambda environment settings.
+    param: settings: Optional environment settings to override the default configuration.
+    return: The name of the state bucket as a string.
+    raises: ConfigurationError if the state bucket name is missing or invalid.
+    """
+    try:
+        selected_settings = (
+            get_settings(environment_names=STATE_BUCKET_ENVIRONMENT_NAMES)
+            if settings is None
+            else settings
+        )
+    except (ValidationError, ValueError) as exc:
+        raise ConfigurationError("invalid environment configuration") from exc
+    value = selected_settings.state_bucket_name
+    if not isinstance(value, str) or not value.strip():
+        raise ConfigurationError("missing environment configuration: state_bucket")
+    return value
+
+
 def canonical_scope(scope: tuple[Company, ...]) -> tuple[Company, ...]:
-    """Normalize a watchlist without silently changing it."""
+    """
+    Normalize a watchlist without silently changing it.
+    param: scope: A tuple of companies representing the watchlist.
+    return: A tuple of companies filtered to include only recognized companies.
+    """
     return tuple(company for company in ("AMD", "RDDT") if company in scope)
 
 
@@ -269,7 +326,14 @@ def bind_run_scope(
     bucket_name: str,
     event: FetchEvent,
 ) -> RunScopeBinding:
-    """CAS-bind a run ID to its canonical scope before any source call."""
+    """
+    CAS-bind a run ID to its canonical scope before any source call.
+    param: s3_client: The S3 client used to interact with the bucket.
+    param: bucket_name: The name of the S3 bucket where the binding is stored.
+    param: event: The fetch event containing the run ID and canonical scope.
+    return: A RunScopeBinding object representing the binding.
+    raises: ConfigurationError if the binding cannot be created or verified.
+    """
     key = f"run-scope/{event.run_id}.json"
     scope = event.canonical_scope_key()
     try:
@@ -277,7 +341,11 @@ def bind_run_scope(
             Bucket=bucket_name,
             Key=key,
             Body=json.dumps(
-                {"run_id": event.run_id, "canonical_scope": scope},
+                {
+                    "run_id": event.run_id,
+                    "canonical_scope": scope,
+                    "origin": event.origin,
+                },
                 sort_keys=True,
                 separators=(",", ":"),
             ).encode("utf-8"),
@@ -290,7 +358,7 @@ def bind_run_scope(
             return _read_run_scope_binding(s3_client, bucket_name, key, event, scope)
         raise ConfigurationError("unable to create run scope binding") from exc
 
-    return RunScopeBinding(run_id=event.run_id, canonical_scope=scope)
+    return RunScopeBinding(run_id=event.run_id, canonical_scope=scope, origin=event.origin)
 
 
 def _read_run_scope_binding(
@@ -315,4 +383,61 @@ def _read_run_scope_binding(
         raise ConfigurationError("invalid run scope binding") from exc
     if not isinstance(recorded, dict) or recorded.get("canonical_scope") != scope:
         raise RunScopeConflict(event.run_id)
-    return RunScopeBinding(run_id=event.run_id, canonical_scope=scope)
+    recorded_origin = recorded.get("origin")
+    if recorded_origin is not None and recorded_origin not in {"manual", "scheduled"}:
+        raise ConfigurationError("invalid run origin binding")
+    if recorded_origin is not None and recorded_origin != event.origin:
+        raise RunScopeConflict(event.run_id)
+    return RunScopeBinding(
+        run_id=event.run_id,
+        canonical_scope=scope,
+        origin=recorded_origin,
+    )
+
+
+def read_run_scope_origin(s3_client: object, bucket_name: str, run_id: str) -> RunOrigin | None:
+    """
+    Read the immutable origin, treating pre-origin bindings as legacy and unknown.
+    param: bucket_name: The name of the S3 bucket containing the run scope binding.
+    param: run_id: The ID of the run for which to read the origin.
+    return: The run origin if available, otherwise None.
+    """
+    try:
+        response = s3_client.get_object(  # type: ignore[attr-defined]
+            Bucket=bucket_name,
+            Key=f"run-scope/{run_id}.json",
+        )
+    except ClientError as exc:
+        raise ConfigurationError("unable to read run scope binding") from exc
+
+    body_stream = response.get("Body") if isinstance(response, Mapping) else None
+    if body_stream is None or not hasattr(body_stream, "read"):
+        raise ConfigurationError("run scope binding body is unavailable")
+    body = cast(_ReadableBody, body_stream).read()
+    if not isinstance(body, bytes):
+        raise ConfigurationError("run scope binding body is invalid")
+    try:
+        recorded = json.loads(body)
+        scope = json.loads(recorded["canonical_scope"])
+    except (json.JSONDecodeError, KeyError, TypeError, UnicodeDecodeError) as exc:
+        raise ConfigurationError("invalid run scope binding") from exc
+    if (
+        not isinstance(recorded, dict)
+        or recorded.get("run_id") != run_id
+        or not isinstance(scope, dict)
+        or not isinstance(scope.get("companies"), list)
+        or not isinstance(scope.get("datasets"), list)
+    ):
+        raise ConfigurationError("invalid run scope binding")
+    origin = recorded.get("origin")
+    if origin is None:
+        return None
+    if origin not in {"manual", "scheduled"}:
+        raise ConfigurationError("invalid run origin binding")
+    return cast(RunOrigin, origin)
+
+
+class _ReadableBody(Protocol):
+    """Minimal interface exposed by the S3 response stream."""
+
+    def read(self) -> bytes: ...

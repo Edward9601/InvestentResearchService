@@ -15,7 +15,7 @@
 - [X] T006 Implement the SEC client and shared durable S3 rate/attempt state: descriptive configured User-Agent, verified TLS, explicit timeouts, reserved concurrency one, conditional reservation, bounded retry/backoff and persisted valid `Retry-After` before another send. Defer known cooldowns using deterministic one-time Scheduler retries; fail closed and alarm on unresolved attempts or uncertain state. Test fresh invocations sharing a cooldown, delayed retries, conflicting state updates, lost acknowledgments and restart after receiving 429 headers. No unaccounted automatic retries or redirects.
 - [X] T007 Implement conditional content-addressed S3 archive, integrity verification, immutable per-attempt receipts, append-only outcomes and conditional item-success markers. Preserve completed error responses; never claim a receipt before capture. Add tests for lost write acknowledgment, replay of pending receipt without SEC access, duplicates and generated policy assertions for runtime overwrite/deletion including object-version deletion; verify effective AWS denials in T014.
 - [X] T008 Connect receipt-only S3 notifications to SQS and the processing Lambda. Verify referenced raw object version and checksum before JSON/CIK validation, record safe durable item outcomes, and use SQS partial batch failures. Implement a read-only authorized operator evidence command to list a run's receipts, download referenced object versions and verify checksum/size; test all four responses with SEC access disabled. Keep failures visible and do not conflate partial success with success.
-- [X] T009 Add safe metrics, tracing, failure/staleness alarms and restricted recovery: scheduler delivery, exhausted async fetch and processing queue each have an alarmed DLQ; detect receipts without outcomes and requeue them idempotently. Test partial item failures, missing processing results, uncertain rate state, no successful scheduled run in 26 hours from activation or last success, and safe redaction.
+- [X] T009 Add safe metrics, tracing, failure/staleness alarms and restricted recovery: scheduler delivery, exhausted async fetch and processing queue each have an alarmed DLQ; detect receipts without outcomes and requeue them idempotently. Test partial item failures, missing processing results, uncertain rate state, and safe redaction. *(Update: the 26-hour stale-run alarm and heartbeat were later removed by maintainer decision; the scheduled-run success marker is retained as evidence.)*
 
 ## 3. Infrastructure and deployment
 
@@ -29,8 +29,22 @@
 - [X] T014 After T012–T013, provision the approved isolated environment. Test effective parameter access and denials, and use controlled test objects to verify runtime roles cannot unconditionally overwrite or delete protected object versions. Verify S3 receipt notifications reach the SSE-SQS queue with its scoped source-account/bucket policy, are processed and tolerate the S3 test event. Run a manual live smoke; verify at least one SEC object's downloaded bytes against the receipt's SHA-256 and length, then verify the four item outcomes where feasible. Offline T004 verifies byte equality against captured source bytes. Investigate failures rather than claiming completion.
 
   Completed 2026-12-07 in approved `dev` (`us-east-1`). The initial attempt stopped before SEC access because missing run-scope `GetObject` returned AccessDenied; the failed attempt created no binding and sent no SEC request. Updated the fetch path to conditionally create bindings before reads and use prefix-scoped evidence listings, then reused the same run ID. Effective access/denial and controlled notification/test-event checks passed. The live run produced four successful outcomes. Independently verified AMD companyfacts: 3,733,700 bytes, SHA-256 `dcde3491321ccee802ee64ede0c7253ea4f7e4708709122b685ba2a1d7488be8`. Recurring schedules remained disabled; retry schedules and all three DLQs were empty.
-- [ ] T015 Only after the smoke succeeds and schedule activation is approved, enable recurring collection and verify schedule delivery, archived evidence, alerts and recovery. Record actual results and costs.
+- [X] T015 After the smoke succeeds and schedule activation is approved, enable recurring collection and verify schedule delivery, archived evidence, alerts and recovery. Record actual results and costs. See the [T015 validation record](../../docs/validation/sec-t011-t012.md).
 
 ## Dependencies
 
 T001 precedes dependency changes; T002–T003 precede implementation using those decisions. T004 precedes T005–T008; T009 uses the implemented flow. T010 and T011 may proceed alongside offline implementation. T012 validates the implementation and infrastructure. T013 gates T014; T012 also precedes T014. T015 requires successful T014 and schedule approval. Normalization, price ingestion and other providers are separate future work.
+
+## Phase 4: Convergence
+
+- [X] T016 Wire bounded-age detection of receipts without outcomes into an operator-runnable reconciliation flow; report durable run status, alert on missing processing, and requeue only missing receipts idempotently, with tests and runbook updates per plan: recovery step 5 / T009 (partial).
+- [X] T017 Bound memory while reading SEC response bodies in `UrllibTlsTransport` for successful and completed error responses; reject oversized bodies without archiving partial content, and test exact-limit and over-limit behavior per plan: bounded response-size safeguard / T006–T007 (partial).
+
+## Phase 5: Convergence
+
+- [X] T018 Complete operator run diagnostics and evidence listings with company, dataset, status, attempt count, safe failure reason, retrieval time, digest, size, and exact object version per FR-008 / plan flow 5 / contract Results (partial). Surface malformed or incomplete receipt data so a listing cannot imply complete evidence when entries were skipped; add offline tests and update the runbook.
+- [X] T019 Bind scheduled-versus-manual run origin immutably and create scheduled-run-success markers only for scheduled-origin runs, never based solely on a caller-chosen `scheduled-` run-ID prefix per plan flow 6 / data model Scheduled run success (partial). Preserve readability of existing scope bindings and test manual prefixed IDs and scheduled deliveries.
+
+## Phase 6: Convergence
+
+- [X] T020 Record SEC retrieval time when the complete bounded response is received and derive `Retry-After` delays from that completion time; add offline tests with a delayed transport per FR-003 / FR-006 / T006 (partial).

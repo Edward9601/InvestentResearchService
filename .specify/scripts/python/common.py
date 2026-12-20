@@ -364,8 +364,8 @@ _VALID_TEMPLATE_STRATEGIES = ("replace", "prepend", "append", "wrap")
 _VALID_SCRIPT_STRATEGIES = ("replace", "wrap")
 
 
-def _validate_manifest_template_entry(entry: object) -> None:
-    """Validate a single manifest template entry against the canonical rules."""
+def _validate_manifest_template_entry(entry: object) -> tuple[str, str, str, str]:
+    """Validate and return the type, name, file, and normalized strategy."""
     if not isinstance(entry, dict):
         raise ValueError("manifest template entries must be mappings")
     if "type" not in entry or "name" not in entry or "file" not in entry:
@@ -382,9 +382,8 @@ def _validate_manifest_template_entry(entry: object) -> None:
     if strategy not in _VALID_TEMPLATE_STRATEGIES:
         raise ValueError(f"invalid manifest template strategy '{strategy}'")
     if entry["type"] == "script" and strategy not in _VALID_SCRIPT_STRATEGIES:
-        raise ValueError(
-            f"invalid manifest script strategy '{strategy}'"
-        )
+        raise ValueError(f"invalid manifest script strategy '{strategy}'")
+    return entry["type"], entry["name"], entry["file"], strategy
 
 
 class _DelegatedYAMLError(Exception):
@@ -552,9 +551,26 @@ def _import_yaml() -> object | None:
     return _DelegatedYAML(python_override)
 
 
-def _preset_template_layer(
-    preset_dir: Path, template_name: str
-) -> tuple[Path, str] | None:
+def _manifest_template_entries(manifest: object) -> list[tuple[str, str, str, str]]:
+    if not isinstance(manifest, dict):
+        raise ValueError("manifest root must be a mapping")
+    if "provides" not in manifest:
+        raise ValueError("manifest missing provides section")
+    provides = manifest["provides"]
+    if not isinstance(provides, dict):
+        raise ValueError("manifest provides must be a mapping")
+    if "templates" not in provides:
+        raise ValueError("manifest provides missing templates")
+    templates = provides["templates"]
+    if not isinstance(templates, list):
+        raise ValueError("manifest templates must be a list")
+    if not templates:
+        raise ValueError("manifest must provide at least one template")
+    # Validate the entire manifest before using a matching entry.
+    return [_validate_manifest_template_entry(entry) for entry in templates]
+
+
+def _preset_template_layer(preset_dir: Path, template_name: str) -> tuple[Path, str] | None:
     """Return the preset template path and composition strategy."""
     manifest_path = preset_dir / "preset.yml"
     conventional = _conventional_template(preset_dir, template_name)
@@ -564,43 +580,20 @@ def _preset_template_layer(
 
     yaml = _import_yaml()
     if yaml is None:
-        raise TemplateResolutionError(
-            "PyYAML is required to resolve preset template composition"
-        )
+        raise TemplateResolutionError("PyYAML is required to resolve preset template composition")
 
     try:
         manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
-        if not isinstance(manifest, dict):
-            raise ValueError("manifest root must be a mapping")
-        if "provides" not in manifest:
-            raise ValueError("manifest missing provides section")
-        provides = manifest["provides"]
-        if not isinstance(provides, dict):
-            raise ValueError("manifest provides must be a mapping")
-        if "templates" not in provides:
-            raise ValueError("manifest provides missing templates")
-        templates = provides["templates"]
-        if not isinstance(templates, list):
-            raise ValueError("manifest templates must be a list")
-        if not templates:
-            raise ValueError("manifest must provide at least one template")
-        for entry in templates:
-            _validate_manifest_template_entry(entry)
-        for entry in templates:
-            if (
-                entry.get("name") != template_name
-                or entry.get("type", "template") != "template"
-            ):
+        for entry_type, name, file_value, strategy in _manifest_template_entries(manifest):
+            if name != template_name or entry_type != "template":
                 continue
-            file_value = entry.get("file", "")
-            strategy = entry.get("strategy", "replace")
             relative = Path(file_value)
             if not relative or relative.is_absolute() or ".." in relative.parts:
                 return None
             candidate = preset_dir / relative
             if not candidate.is_file():
                 return None
-            return candidate, strategy.lower()
+            return candidate, strategy
     except (OSError, UnicodeError, ValueError, yaml.YAMLError) as exc:
         raise TemplateResolutionError(
             f"Failed to parse preset manifest {manifest_path}: {exc}"
@@ -609,57 +602,48 @@ def _preset_template_layer(
     return (conventional, "replace") if conventional is not None else None
 
 
+def _compose_template_layers(template_name: str, layers: list[tuple[Path, str]]) -> str:
+    try:
+        content = layers[-1][0].read_bytes().decode("utf-8")
+        for path, strategy in reversed(layers[:-1]):
+            layer_content = path.read_bytes().decode("utf-8")
+            if strategy == "prepend":
+                content = f"{layer_content}\n\n{content}"
+            elif strategy == "append":
+                content = f"{content}\n\n{layer_content}"
+            elif strategy == "wrap":
+                placeholder = "{CORE_TEMPLATE}"
+                if placeholder not in layer_content:
+                    raise TemplateResolutionError(f"Wrap layer {path} is missing {placeholder}")
+                content = layer_content.replace(placeholder, content)
+            else:
+                raise TemplateResolutionError(
+                    f"Unknown template composition strategy '{strategy}' in {path}"
+                )
+    except (OSError, UnicodeError) as exc:
+        raise TemplateResolutionError(
+            f"Failed to read template layer for '{template_name}': {exc}"
+        ) from exc
+    return content
+
+
 def resolve_template_content(template_name: str, repo_root: Path) -> str | None:
     """Resolve and compose template content through the project layer stack."""
     if not _is_safe_component(template_name):
         return None
 
-    layers: list[tuple[Path, str]] = []
-
-    def compose_from_base() -> str:
-        try:
-            content = layers[-1][0].read_bytes().decode("utf-8")
-            for path, strategy in reversed(layers[:-1]):
-                layer_content = path.read_bytes().decode("utf-8")
-                if strategy == "prepend":
-                    content = f"{layer_content}\n\n{content}"
-                elif strategy == "append":
-                    content = f"{content}\n\n{layer_content}"
-                elif strategy == "wrap":
-                    placeholder = "{CORE_TEMPLATE}"
-                    if placeholder not in layer_content:
-                        raise TemplateResolutionError(
-                            f"Wrap layer {path} is missing {placeholder}"
-                        )
-                    content = layer_content.replace(placeholder, content)
-                else:
-                    raise TemplateResolutionError(
-                        f"Unknown template composition strategy '{strategy}' in {path}"
-                    )
-        except (OSError, UnicodeError) as exc:
-            raise TemplateResolutionError(
-                f"Failed to read template layer for '{template_name}': {exc}"
-            ) from exc
-        return content
-
-    override = (
-        repo_root
-        / ".specify"
-        / "templates"
-        / "overrides"
-        / f"{template_name}.md"
-    )
+    override = repo_root / ".specify" / "templates" / "overrides" / f"{template_name}.md"
     if override.is_file():
-        layers.append((override, "replace"))
-        return compose_from_base()
+        return _compose_template_layers(template_name, [(override, "replace")])
 
+    layers: list[tuple[Path, str]] = []
     presets_dir = repo_root / ".specify" / "presets"
     for preset_id in _sorted_preset_ids(presets_dir):
         layer = _preset_template_layer(presets_dir / preset_id, template_name)
         if layer is not None:
             layers.append(layer)
             if layer[1] == "replace":
-                return compose_from_base()
+                return _compose_template_layers(template_name, layers)
 
     extensions_dir = repo_root / ".specify" / "extensions"
     for extension_id in _sorted_extension_ids(extensions_dir):
@@ -667,12 +651,12 @@ def resolve_template_content(template_name: str, repo_root: Path) -> str | None:
         candidate = _conventional_template(extension_dir, template_name)
         if candidate is not None:
             layers.append((candidate, "replace"))
-            return compose_from_base()
+            return _compose_template_layers(template_name, layers)
 
     core = repo_root / ".specify" / "templates" / f"{template_name}.md"
     if core.is_file():
         layers.append((core, "replace"))
-        return compose_from_base()
+        return _compose_template_layers(template_name, layers)
 
     if not layers:
         return None

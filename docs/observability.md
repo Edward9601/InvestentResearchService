@@ -4,16 +4,21 @@ Uses [AWS Lambda Powertools for Python](https://docs.powertools.aws.dev/lambda/p
 
 ## Structured logging
 
-Get a logger with (module to be created in Phase 1):
+Get a logger with:
 
 ```python
 from research_engine.core.logging import get_logger
 
-logger = get_logger()
-logger.info("raw_document_stored", extra={"provider": "sec_edgar", "sha256": checksum, "size_bytes": 1024})
+logger = get_logger(__name__)
+logger.info(
+    "raw_document_stored", extra={"provider": "sec_edgar", "sha256": checksum, "size_bytes": 1024}
+)
 ```
 
-Every log line is one JSON object. Fields added automatically:
+The SEC fetch and processing Lambdas use native Lambda JSON logging (`INFO` application,
+`WARN` system). Lambda preserves standard Python logging `extra` fields in the JSON
+record. The table below describes the Powertools fields for handlers that use Powertools;
+the SEC handlers currently use standard Python logging.
 
 | Field | Source |
 |---|---|
@@ -43,6 +48,29 @@ Every log line is one JSON object. Fields added automatically:
    failure handling.
 6. Long-running Lambdas append safe run context once with `logger.append_keys(run_id=...)`.
 
+### SEC ingestion events
+
+| Event | Additional fields |
+|---|---|
+| `sec_fetch_run_started`, `sec_fetch_run_scope_conflict` | `run_log_id`, `company`, `origin` |
+| `sec_fetch_completed` | `run_log_id`, `company`, `origin`, `status` |
+| `sec_fetch_rate_state_deferred` | `run_log_id`, `company`, `dataset`, UTC `not_before` |
+| `sec_fetch_receipt_created` | `run_log_id`, `company`, `dataset` (only after a new receipt is stored) |
+| `sec_receipt_processing_started` | `run_log_id`, `company`, `dataset` |
+| `sec_receipt_validated`, `sec_receipt_validation_failed` | `run_log_id`, `company`, `dataset`, `reason` (fixed success code or mapped failure category) |
+| `sec_receipt_processing_failed` | `reason` (retryable processing error; no exception details); `run_log_id`, `company`, `dataset` once a receipt was read and its identity is valid |
+
+These events omit caller-supplied run IDs, queue message IDs, and object keys. A validation
+failure is a recorded outcome; a processing error still triggers the existing SQS retry behavior.
+To trace a healthy run, select both SEC Lambda log groups and filter on `run_log_id`, the
+lowercase SHA-256 of the UTF-8 run ID:
+
+```text
+fields @timestamp, message, company, dataset, status, reason
+| filter run_log_id = "<run_log_id>"
+| sort @timestamp asc
+```
+
 ### Example Logs Insights query
 ```text
 fields @timestamp, provider, sha256
@@ -57,9 +85,9 @@ Namespace `ResearchEngine` or a workflow namespace such as `ResearchEngine/SEC`;
 
 Starter metrics: `RawDocumentsStored`, `RawDocumentsDuplicate`, `ProviderRequestFailed`,
 `NormalizationRejected`, `LlmTokensUsed`, `LlmCostUsd`, `ForecastsCreated`, `ForecastsEvaluated`.
-The SEC collector emits `ScheduledRunHeartbeat` only after every scheduled company/dataset item has a
-success marker. A one-time activation baseline starts the rolling 26-hour stale-run alarm; replayed
-heartbeats retain the immutable completion timestamp, and partial runs do not refresh it.
+The SEC collector does not emit a run heartbeat. A fully successful scheduled run is recorded only by
+its immutable `scheduled-run-success/<run-id>.json` marker; the former 26-hour stale-run alarm was
+removed because the weekday-only schedule made it fire every weekend.
 
 ## Tracing
 Use Powertools `Tracer` (X-Ray) on handlers and outbound calls (providers, S3, DB, LLM).
@@ -69,4 +97,5 @@ where it could record raw input or upstream error text.
 
 ## Alarms (minimum)
 DLQ depth > 0; Lambda error rate and throttles; failed or missing workflow outcomes; Aurora CPU/connections;
-LLM daily cost over budget; no successful ingestion run in 26 hours (staleness).
+LLM daily cost over budget; staleness alarms that match the workflow's schedule (the SEC collector
+currently has none; see above).

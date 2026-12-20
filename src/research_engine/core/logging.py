@@ -3,8 +3,14 @@
 from __future__ import annotations
 
 import logging
+from hashlib import sha256
 
 from research_engine.core.observability import safe_reason
+
+
+def run_log_id(run_id: str) -> str:
+    """Return a stable correlation ID without emitting the caller-supplied run ID."""
+    return sha256(run_id.encode("utf-8")).hexdigest()
 
 
 def get_logger(name: str) -> logging.Logger:

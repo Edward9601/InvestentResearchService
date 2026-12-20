@@ -20,22 +20,6 @@ SAFE_REASON_CODES = {
 }
 
 
-@dataclass(frozen=True)
-class StalenessStatus:
-    """
-    Staleness evaluation for a recurring scheduled run.
-    param: activation_at: The datetime when the run was activated.
-    param: last_success_at: The datetime of the last successful run, or None if never successful.
-    param: observed_at: The datetime when the staleness evaluation is performed.
-    param: stale: A boolean indicating whether the run is considered stale.
-    """
-
-    activation_at: datetime
-    last_success_at: datetime | None
-    observed_at: datetime
-    stale: bool
-
-
 def safe_reason(reason: str) -> str:
     """
     Map provider or internal details to a stable allowlisted reason.
@@ -51,7 +35,7 @@ def redact_safe_text(value: str) -> str:
     param: value: The input string potentially containing sensitive information.
     return: A string with sensitive information redacted.
     """
-    redacted = re.sub(r"https?://[^\\s]+", "[REDACTED_URL]", value)
+    redacted = re.sub(r"https?://\S+", "[REDACTED_URL]", value)
     redacted = re.sub(r"\b[^\s@]+@[^\s@]+\.[^\s@]+\b", "[REDACTED_CONTACT]", redacted)
     redacted = re.sub(r"(?i)(bearer|authorization)\s*[:=]?\s*\S+", "[REDACTED_AUTH]", redacted)
     return redacted
@@ -74,39 +58,6 @@ def derive_run_status(outcomes: Mapping[str, Mapping[str, object]]) -> str:
     if successes > 0:
         return "partial_success"
     return "failure"
-
-
-def evaluate_staleness(
-    *,
-    activation_at: datetime,
-    last_success_at: datetime | None,
-    observed_at: datetime,
-) -> StalenessStatus:
-    """
-    Alarm after 26 hours without a successful full scheduled run.
-    param: activation_at: The datetime when the run was activated.
-    param: last_success_at: The datetime of the last successful run, or None if never successful.
-    param: observed_at: The datetime when the staleness evaluation is performed.
-    return: A StalenessStatus instance indicating whether the run is stale.
-    """
-    for name, value in (
-        ("activation_at", activation_at),
-        ("last_success_at", last_success_at),
-        ("observed_at", observed_at),
-    ):
-        if value is not None and (value.tzinfo is None or value.utcoffset() is None):
-            raise ValueError(f"{name} must be timezone-aware")
-    baseline = max(
-        activation_at,
-        last_success_at if last_success_at is not None else activation_at,
-    )
-    elapsed = observed_at.astimezone(UTC) - baseline.astimezone(UTC)
-    return StalenessStatus(
-        activation_at=activation_at,
-        last_success_at=last_success_at,
-        observed_at=observed_at,
-        stale=elapsed.total_seconds() >= 26 * 60 * 60,
-    )
 
 
 def emf_metric(

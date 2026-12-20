@@ -29,12 +29,13 @@ expansion, not a deployment prerequisite.
 `infra/` defines the approved design but does not provision it. The Terraform configuration includes:
 
 - Separate fetch, processing, evidence-reader and Scheduler execution IAM roles.
+- Immutable run-scope bindings record whether a run is manual or scheduled; processing reads the binding before creating scheduled-success evidence.
 - Versioned SSE-S3 evidence and state buckets, public-access blocks, TLS-only policies and access logs.
 - Create-only evidence prefixes, including full scheduled-run success markers, and runtime deletion denies for objects and object versions.
 - A separate mutable rate-state prefix in the state bucket.
 - State-bucket noncurrent versions expire after 30 days; incomplete multipart uploads expire after 7 days.
-- Three independent alarmed DLQs, a Scheduler target-error alarm and a 26-hour stale-run alarm.
-- A scheduled-run heartbeat is anchored to one immutable marker created only after all four item-success markers exist; retries reuse its timestamp and cannot move the stale-run window forward.
+- Three independent alarmed DLQs and a Scheduler target-error alarm. The 26-hour stale-run alarm and its heartbeat metric were removed because the weekday-only schedule made it fire every weekend.
+- One immutable `scheduled-run-success/` marker is created only for a scheduled-origin run after all four item-success markers exist. A caller-chosen run-ID prefix is not origin evidence; duplicate delivery cannot rewrite the marker.
 - The contact-bearing SEC User-Agent is the only SSM configuration. It uses exact-ARN
   fetch access; bucket names, Scheduler ARNs and response/rate limits are Lambda environment
   variables populated directly from Terraform resources and variables.
@@ -107,8 +108,8 @@ EventBridge Scheduler -> Lambda: ingest-<provider> -> S3 raw object + receipt
    and creates an immutable retrieval receipt.
 3. A receipt-created event sends a reference to SQS. A processing Lambda verifies the response and records
    the outcome; the initial SEC milestone does not normalize data.
-4. Once all four scheduled items succeed, processing creates one immutable run-success marker and emits a
-   heartbeat used by the 26-hour staleness alarm.
+4. Once all four scheduled items succeed, processing creates one immutable run-success marker. It
+   records no metric; the marker is evidence for operators and future freshness checks.
 5. Failed work retries with backoff; exhausted failures reach the appropriate DLQ and raise an alarm.
 
 ### 3.2 Normalization

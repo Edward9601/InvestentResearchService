@@ -80,32 +80,50 @@ def clock() -> FakeClock:
     return FakeClock()
 
 
+_UNSAFE_AWS_ENVIRONMENT = (
+    "AWS_PROFILE",
+    "AWS_ROLE_ARN",
+    "AWS_WEB_IDENTITY_TOKEN_FILE",
+    "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+    "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+    "AWS_SESSION_TOKEN",
+    "AWS_SECURITY_TOKEN",
+    "AWS_CA_BUNDLE",
+)
+_FAKE_AWS_ENVIRONMENT = {
+    "AWS_ACCESS_KEY_ID": "test-access-key",
+    "AWS_SECRET_ACCESS_KEY": "test-secret-key",
+    "AWS_DEFAULT_REGION": "us-east-1",
+    "AWS_REGION": "us-east-1",
+    "AWS_EC2_METADATA_DISABLED": "true",
+    "AWS_SHARED_CREDENTIALS_FILE": os.devnull,
+    "AWS_CONFIG_FILE": os.devnull,
+    "BOTO_CONFIG": os.devnull,
+}
+
+
+def _isolate_aws_environment() -> None:
+    """Replace developer AWS settings with fake ones for the whole test process."""
+    for key in tuple(os.environ):
+        if key in _UNSAFE_AWS_ENVIRONMENT or key.startswith("AWS_ENDPOINT_URL"):
+            del os.environ[key]
+    os.environ.update(_FAKE_AWS_ENVIRONMENT)
+
+
+# Handler modules create boto3 clients at import time (Lambda connection reuse), which
+# happens during collection, before any fixture runs. Isolating here prevents those
+# clients from resolving a developer's real profile or credential provider.
+_isolate_aws_environment()
+
+
 @pytest.fixture(autouse=True)
 def mocked_aws_services(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Use fake credentials and moto so test AWS calls cannot reach an account."""
-    for key in (
-        "AWS_PROFILE",
-        "AWS_ROLE_ARN",
-        "AWS_WEB_IDENTITY_TOKEN_FILE",
-        "AWS_CONTAINER_CREDENTIALS_FULL_URI",
-        "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
-        "AWS_SESSION_TOKEN",
-        "AWS_SECURITY_TOKEN",
-        "AWS_CA_BUNDLE",
-    ):
-        monkeypatch.delenv(key, raising=False)
     for key in tuple(os.environ):
-        if key.startswith("AWS_ENDPOINT_URL"):
+        if key in _UNSAFE_AWS_ENVIRONMENT or key.startswith("AWS_ENDPOINT_URL"):
             monkeypatch.delenv(key, raising=False)
-
-    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "test-access-key")
-    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test-secret-key")
-    monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
-    monkeypatch.setenv("AWS_REGION", "us-east-1")
-    monkeypatch.setenv("AWS_EC2_METADATA_DISABLED", "true")
-    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", os.devnull)
-    monkeypatch.setenv("AWS_CONFIG_FILE", os.devnull)
-    monkeypatch.setenv("BOTO_CONFIG", os.devnull)
+    for key, value in _FAKE_AWS_ENVIRONMENT.items():
+        monkeypatch.setenv(key, value)
 
     with mock_aws():
         yield

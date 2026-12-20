@@ -6,9 +6,11 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
+from typing import TextIO
 
 try:
     from common import (
+        FeaturePaths,
         TemplateResolutionError,
         get_feature_paths,
         resolve_template_content,
@@ -16,6 +18,7 @@ try:
 except ImportError:  # pragma: no cover - direct execution from unusual cwd
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from common import (
+        FeaturePaths,
         TemplateResolutionError,
         get_feature_paths,
         resolve_template_content,
@@ -32,6 +35,29 @@ def _help_text(argv0: str) -> str:
   --json    Output results in JSON format
   --help    Show this help message
 """
+
+
+def _ensure_plan(paths: FeaturePaths, status_stream: TextIO) -> bool:
+    if paths.impl_plan.is_file():
+        print(
+            f"Plan already exists at {paths.impl_plan}, skipping template copy", file=status_stream
+        )
+        return True
+
+    try:
+        template_content = resolve_template_content("plan-template", paths.repo_root)
+    except TemplateResolutionError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return False
+    if not template_content:
+        problem = "not found" if template_content is None else "is empty"
+        print(f"ERROR: Plan template {problem}; no new plan.md was created.", file=sys.stderr)
+        print("Restore a valid plan template and rerun plan setup.", file=sys.stderr)
+        return False
+
+    paths.impl_plan.write_bytes(template_content.encode("utf-8"))
+    print(f"Copied plan template to {paths.impl_plan}", file=status_stream)
+    return True
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -59,40 +85,8 @@ def main(argv: list[str] | None = None) -> int:
 
     # Status messages go to stderr in JSON mode so stdout stays pure JSON.
     status_stream = sys.stderr if json_mode else sys.stdout
-    if paths.impl_plan.is_file():
-        print(
-            f"Plan already exists at {paths.impl_plan}, skipping template copy",
-            file=status_stream,
-        )
-    else:
-        try:
-            template_content = resolve_template_content("plan-template", paths.repo_root)
-        except TemplateResolutionError as exc:
-            print(f"Error: {exc}", file=sys.stderr)
-            return 1
-        if template_content is not None:
-            if template_content == "":
-                print(
-                    "ERROR: Plan template is empty; no new plan.md was created.",
-                    file=sys.stderr,
-                )
-                print(
-                    "Restore a valid plan template and rerun plan setup.",
-                    file=sys.stderr,
-                )
-                return 1
-            paths.impl_plan.write_bytes(template_content.encode("utf-8"))
-            print(f"Copied plan template to {paths.impl_plan}", file=status_stream)
-        else:
-            print(
-                "ERROR: Plan template not found; no new plan.md was created.",
-                file=sys.stderr,
-            )
-            print(
-                "Restore a valid plan template and rerun plan setup.",
-                file=sys.stderr,
-            )
-            return 1
+    if not _ensure_plan(paths, status_stream):
+        return 1
 
     if json_mode:
         sys.stdout.write(

@@ -37,3 +37,7 @@ output "alarms_topic_arn" {
 output "evidence_role_arn" {
   value = aws_iam_role.evidence.arn
 }
+
+output "reconciliation_role_arn" {
+  value = aws_iam_role.reconciliation.arn
+}

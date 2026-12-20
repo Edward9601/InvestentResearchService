@@ -61,6 +61,7 @@ resource "aws_scheduler_schedule" "fetch" {
           company         = each.key
           canonical_scope = ["AMD", "RDDT"]
           datasets        = ["companyfacts", "submissions"]
+          origin          = "scheduled"
         }),
         "\\u003c",
         "<"
@@ -85,7 +86,6 @@ resource "aws_scheduler_schedule" "fetch" {
     aws_cloudwatch_metric_alarm.scheduler_dlq,
     aws_cloudwatch_metric_alarm.fetch_dlq,
     aws_cloudwatch_metric_alarm.processing_dlq,
-    aws_cloudwatch_metric_alarm.scheduler_target_errors,
-    aws_cloudwatch_metric_alarm.scheduled_run_stale
+    aws_cloudwatch_metric_alarm.scheduler_target_errors
   ]
 }

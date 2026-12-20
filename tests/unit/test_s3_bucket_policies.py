@@ -20,9 +20,32 @@ def test_fetch_and_processing_roles_list_only_required_evidence_prefixes() -> No
     assert "resources = [aws_s3_bucket.evidence.arn]" in content
     assert 'variable = "s3:prefix"' in content
     assert 'values   = ["outcomes/*", "item-success/*"]' in content
-    assert content.count('actions   = ["s3:ListBucket"]') == 2
+    assert content.count('actions   = ["s3:ListBucket"]') == 3
     assert 'sid       = "ListItemSuccessMarkers"' in content
     assert 'values   = ["item-success/*"]' in content
+
+
+def test_reconciliation_role_is_limited_to_run_evidence_and_processing_queue() -> None:
+    policy_source = Path(__file__).parents[2] / "infra" / "iam.tf"
+    content = policy_source.read_text(encoding="utf-8")
+
+    assert 'resource "aws_iam_role" "reconciliation"' in content
+    assert 'resources = ["${aws_s3_bucket.state.arn}/run-scope/*"]' in content
+    assert 'values   = ["receipts/*", "outcomes/*", "item-success/*"]' in content
+    assert "resources = [aws_sqs_queue.processing.arn]" in content
+    assert 'variable = "cloudwatch:namespace"' in content
+    assert 'values   = ["ResearchEngine/SEC"]' in content
+
+
+def test_missing_receipt_outcome_alarm_uses_reconciliation_metric() -> None:
+    alarm_source = Path(__file__).parents[2] / "infra" / "alarms.tf"
+    content = alarm_source.read_text(encoding="utf-8")
+
+    assert 'resource "aws_cloudwatch_metric_alarm" "missing_receipt_outcomes"' in content
+    assert 'metric_name         = "MissingReceiptOutcomes"' in content
+    assert 'namespace           = "ResearchEngine/SEC"' in content
+    assert "Environment = var.environment" in content
+    assert "alarm_actions       = [aws_sns_topic.alarms.arn]" in content
 
 
 def test_scheduled_success_evidence_remains_create_only_and_non_deletable() -> None:
@@ -43,3 +66,19 @@ def test_processing_role_can_create_and_read_scheduled_run_success_marker() -> N
     assert 'resources = ["${aws_s3_bucket.evidence.arn}/scheduled-run-success/*"]' in content
     assert 'sid       = "ReadScheduledRunSuccessMarker"' in content
     assert 'actions   = ["s3:GetObject"]' in content
+
+
+def test_processing_role_reads_only_immutable_run_origin_bindings() -> None:
+    policy_source = Path(__file__).parents[2] / "infra" / "iam.tf"
+    content = policy_source.read_text(encoding="utf-8")
+
+    assert 'sid       = "ReadImmutableRunOriginBinding"' in content
+    assert 'resources = ["${aws_s3_bucket.state.arn}/run-scope/*"]' in content
+    assert 'sid     = "ReadImmutableRunScopeBindings"' in content
+
+
+def test_scheduler_marks_events_as_scheduled_origin() -> None:
+    scheduler_source = Path(__file__).parents[2] / "infra" / "scheduler.tf"
+    content = scheduler_source.read_text(encoding="utf-8")
+
+    assert 'origin          = "scheduled"' in content

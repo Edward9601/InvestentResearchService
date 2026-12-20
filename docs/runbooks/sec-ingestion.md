@@ -92,6 +92,7 @@ Verify:
 - The fetch role lists only `receipts/*`, `outcomes/*` and `item-success/*` in the evidence bucket; it
   conditionally creates run-scope bindings before reading an existing binding.
 - The evidence role can list and download evidence but cannot write or delete.
+- The evidence role can read only immutable run-scope bindings needed to derive run status.
 - Runtime roles cannot overwrite immutable evidence or delete object versions.
 - The processing role cannot read or mutate collector rate state.
 - The receipt notification source is the evidence bucket and approved account.
@@ -122,12 +123,18 @@ Download evidence with the authorized read-only command:
 ```bash
 AWS_PROFILE=<approved-profile> python3 scripts/sec_evidence.py \
   --bucket <evidence-bucket> \
+  --state-bucket <state-bucket> \
   --run-id <run-id> \
   --destination .evidence/<run-id>
 ```
 
-Do not interpret a receipt as proof of item success. The immutable receipt and verified processing outcome are
-separate evidence.
+The command first prints run and per-item status from the immutable run-scope binding, receipts, outcomes and
+success markers. Without `--destination`, it then prints one JSON line per receipt with company, dataset, item
+and attempt status, attempt count, a mapped failure reason when present, retrieval time, HTTP status, SHA-256,
+byte count, object key, exact object version and receipt identity. Malformed or incomplete receipt data fails
+the listing rather than returning a partial set. A receipt without an outcome is reported as `pending`; a receipt
+alone is not proof of success.
+The immutable receipt and verified processing outcome are separate evidence.
 
 ## Rate-control failures
 
@@ -152,6 +159,41 @@ the same run/item/attempt identity. Restricted redrive must not create a new SEC
 
 Missing processing outcomes may be reconciled from existing receipts without fetching again.
 
+Run the bounded-age reconciliation command under the restricted reconciliation role. It reads the
+run-scope binding plus receipts, outcomes and success markers, reports each scoped item's durable
+status, and publishes `MissingReceiptOutcomes` for the CloudWatch alarm. By default it only reports;
+`--requeue` is the explicit action that sends existing receipt notifications back to the processing
+queue. It never calls the SEC. Duplicate queue messages are safe because receipt processing and
+outcome writes are idempotent.
+Obtain the role ARN with `terraform -chdir=infra output -raw reconciliation_role_arn`; the normal
+evidence-reader role remains read-only.
+
+```bash
+AWS_PROFILE=<reconciliation-profile> python3 scripts/sec_reconcile.py \
+  --state-bucket <state-bucket> \
+  --evidence-bucket <evidence-bucket> \
+  --run-id <run-id> \
+  --environment dev \
+  --minimum-age-minutes 15
+
+# After reviewing the status and missing count, requeue only aged receipts with no outcome:
+AWS_PROFILE=<reconciliation-profile> python3 scripts/sec_reconcile.py \
+  --state-bucket <state-bucket> \
+  --evidence-bucket <evidence-bucket> \
+  --run-id <run-id> \
+  --environment dev \
+  --minimum-age-minutes 15 \
+  --queue-url <processing-queue-url> \
+  --requeue
+```
+
+The minimum age must be between 1 minute and 14 days; the default is 15 minutes. Schedule this
+operator check at an appropriate cadence if ongoing detection is required. The alarm reflects the
+most recent check, so a missing metric alone is not evidence that the run completed or that no
+receipts are pending. The evidence-reader role remains read-only; the separate reconciliation role
+can read run evidence, publish only the SEC namespace metric, and send messages only to the
+processing queue.
+
 ## Schedule activation
 
 Activation requires a successful smoke and separate approval. Before enabling:
@@ -165,11 +207,17 @@ terraform -chdir=infra plan \
 Apply only the approved schedule change. Verify:
 
 - Both AMD and RDDT Scheduler targets share the slot-derived run identity.
+- Scheduler events carry `origin=scheduled`; manual events bind `origin=manual`. Origin is immutable in the run-scope binding and the processing role checks that binding before creating a scheduled-success marker. Legacy bindings without origin remain readable but cannot create that marker.
 - The schedule emits without overlap.
 - One reserved fetch concurrency prevents concurrent sends.
 - Scheduler `TargetErrorCount` and all three DLQ alarms have SNS actions; empty queues are non-breaching when AWS emits no metric.
 - Weekday success creates all four item markers and one `scheduled-run-success/<run-id>.json` marker.
-- The `ScheduledRunHeartbeat` timestamp is written once for a fully successful run; retries may republish that original timestamp but cannot extend the window. The stale alarm fires after 26 hours without a new successful run.
+- A manual run whose ID starts with `scheduled-` does not create a scheduled-run marker.
+- Duplicate delivery does not rewrite an existing scheduled-run marker.
+
+There is no stale-run alarm. The previous 26-hour alarm fired every weekend because the schedule
+runs on weekdays only, so it was removed. To confirm that a weekday run completed, look for its
+`scheduled-run-success/<run-id>.json` marker.
 
 ## Cost and teardown
 

@@ -23,6 +23,12 @@ resource "aws_lambda_function" "fetch" {
 
   reserved_concurrent_executions = 1
 
+  logging_config {
+    log_format            = "JSON"
+    application_log_level = "INFO"
+    system_log_level      = "WARN"
+  }
+
   tracing_config {
     mode = "Active"
   }
@@ -66,7 +72,15 @@ resource "aws_lambda_function" "processing" {
   timeout          = 30
   memory_size      = 512
 
-  reserved_concurrent_executions = 1
+  # SQS event source mappings need at least 2 concurrent executions to avoid throttling
+  # messages toward the DLQ; processing is idempotent, so parallel batches are safe.
+  reserved_concurrent_executions = 2
+
+  logging_config {
+    log_format            = "JSON"
+    application_log_level = "INFO"
+    system_log_level      = "WARN"
+  }
 
   tracing_config {
     mode = "Active"
@@ -74,8 +88,9 @@ resource "aws_lambda_function" "processing" {
 
   environment {
     variables = {
-      APP_ENV             = var.environment
-      SEC_RAW_BUCKET_NAME = aws_s3_bucket.evidence.id
+      APP_ENV               = var.environment
+      SEC_RAW_BUCKET_NAME   = aws_s3_bucket.evidence.id
+      SEC_STATE_BUCKET_NAME = aws_s3_bucket.state.id
     }
   }
 
@@ -90,4 +105,9 @@ resource "aws_lambda_event_source_mapping" "processing" {
   batch_size                         = 10
   maximum_batching_window_in_seconds = 5
   function_response_types            = ["ReportBatchItemFailures"]
+
+  # Cap pollers at the reserved concurrency so batches wait in the queue instead of throttling.
+  scaling_config {
+    maximum_concurrency = 2
+  }
 }

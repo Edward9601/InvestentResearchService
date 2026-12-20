@@ -111,6 +111,13 @@ class Args:
     description: str = ""
 
 
+def _option_value(argv: list[str], index: int, option: str) -> str:
+    if index >= len(argv) or argv[index].startswith("--"):
+        print(f"Error: {option} requires a value", file=sys.stderr)
+        raise SystemExit(1)
+    return argv[index]
+
+
 def _parse_args(argv: list[str], argv0: str) -> Args:
     json_mode = False
     dry_run = False
@@ -129,15 +136,12 @@ def _parse_args(argv: list[str], argv0: str) -> Args:
             dry_run = True
         elif arg == "--allow-existing-branch":
             allow_existing = True
-        elif arg in {"--short-name", "--number"}:
-            if i + 1 >= len(argv) or argv[i + 1].startswith("--"):
-                print(f"Error: {arg} requires a value", file=sys.stderr)
-                raise SystemExit(1)
+        elif arg == "--short-name":
             i += 1
-            if arg == "--short-name":
-                short_name = argv[i]
-            else:
-                branch_number = argv[i]
+            short_name = _option_value(argv, i, arg)
+        elif arg == "--number":
+            i += 1
+            branch_number = _option_value(argv, i, arg)
         elif arg == "--timestamp":
             use_timestamp = True
         elif arg in {"--help", "-h"}:
@@ -263,107 +267,80 @@ def _has_spec_prefix_conflict(
     return _spec_prefix_exists(specs_dir, feature_num)
 
 
-def main(argv: list[str] | None = None) -> int:
-    argv0 = sys.argv[0]
-    args = _parse_args(list(argv if argv is not None else sys.argv[1:]), argv0)
-
-    repo_root = get_repo_root(Path(__file__))
-    specs_dir = repo_root / "specs"
-    if not args.dry_run:
-        specs_dir.mkdir(parents=True, exist_ok=True)
-
-    if args.short_name:
-        branch_suffix = _clean_branch_name(args.short_name)
-    else:
-        branch_suffix = _generate_branch_name(args.description)
-
-    if not branch_suffix:
+def _parse_branch_number(value: str) -> int | None:
+    # Match the shell variant's unsigned decimal syntax before parsing.
+    if not re.fullmatch(r"[0-9]+", value):
+        print(f"Error: --number must be an unsigned integer, got '{value}'", file=sys.stderr)
+        return None
+    number = _int64_from_digits(value)
+    if number is None:
         print(
-            "[specify] Warning: Feature name is empty after removing unsupported characters. "
-            "Use --short-name with letters or digits (for example, user-auth).",
+            f"Error: --number must be between 0 and {_MAX_FEATURE_NUMBER}, got '{value}'",
             file=sys.stderr,
         )
+    return number
 
-    branch_number = args.branch_number
-    if args.use_timestamp and branch_number:
-        print(
-            "[specify] Warning: --number is ignored when --timestamp is used",
-            file=sys.stderr,
-        )
-        branch_number = ""
 
-    if args.use_timestamp:
-        feature_num = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-    else:
-        if branch_number:
-            # Mirrors bash: $((10#$BRANCH_NUMBER)) only accepts unsigned
-            # decimal digits, rejecting signs, whitespace, and other
-            # characters that int() would otherwise tolerate.
-            if not re.fullmatch(r"[0-9]+", branch_number):
-                print(
-                    "Error: --number must be an unsigned integer, "
-                    f"got '{branch_number}'",
-                    file=sys.stderr,
-                )
-                return 1
-            number = _int64_from_digits(branch_number)
-            if number is None:
-                print(
-                    "Error: --number must be between 0 and "
-                    f"{_MAX_FEATURE_NUMBER}, got '{branch_number}'",
-                    file=sys.stderr,
-                )
-                return 1
-        else:
-            number = _get_highest_from_specs(specs_dir) + 1
+def _renumber_conflict(specs_dir: Path, requested_num: str) -> str | None:
+    number = _get_highest_from_specs(specs_dir)
+    while True:
+        number += 1
         if number > _MAX_FEATURE_NUMBER:
-            rejected_number = branch_number or str(number)
-            number_label = "--number" if branch_number else "feature number"
             print(
-                f"Error: {number_label} must be between 0 and "
-                f"{_MAX_FEATURE_NUMBER}, got '{rejected_number}'",
+                "Error: feature number must be between 0 and "
+                f"{_MAX_FEATURE_NUMBER}, got '{number}'",
                 file=sys.stderr,
             )
-            return 1
+            return None
         feature_num = f"{number:03d}"
-
-        # Treat an explicit number as a preference when its prefix is already used
-        # by a feature directory. Auto-detected numbers are already conflict-free.
-        if branch_number:
-            requested_branch_name = _fit_branch_name(feature_num, branch_suffix)
-            requested_dir = specs_dir / requested_branch_name
-            spec_conflict = _has_spec_prefix_conflict(
-                specs_dir,
-                feature_num,
-                requested_dir,
-                allow_existing=args.allow_existing,
+        if not _spec_prefix_exists(specs_dir, feature_num):
+            print(
+                f"[specify] Warning: --number {requested_num} conflicts with "
+                f"an existing spec directory; using {feature_num} instead",
+                file=sys.stderr,
             )
-            if spec_conflict:
-                requested_num = feature_num
-                number = _get_highest_from_specs(specs_dir)
-                while True:
-                    number += 1
-                    if number > _MAX_FEATURE_NUMBER:
-                        print(
-                            f"Error: feature number must be between 0 and "
-                            f"{_MAX_FEATURE_NUMBER}, got '{number}'",
-                            file=sys.stderr,
-                        )
-                        return 1
-                    feature_num = f"{number:03d}"
-                    if not _spec_prefix_exists(specs_dir, feature_num):
-                        break
-                print(
-                    f"[specify] Warning: --number {requested_num} conflicts with "
-                    f"an existing spec directory; using {feature_num} instead",
-                    file=sys.stderr,
-                )
+            return feature_num
 
-    max_suffix_length = _MAX_BRANCH_LENGTH - (len(feature_num) + 1)
-    if max_suffix_length <= 0:
-        print("Error: feature number is too long for a branch name", file=sys.stderr)
-        return 1
 
+def _select_feature_number(args: Args, specs_dir: Path, branch_suffix: str) -> str | None:
+    if args.use_timestamp:
+        if args.branch_number:
+            print(
+                "[specify] Warning: --number is ignored when --timestamp is used",
+                file=sys.stderr,
+            )
+        return datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+
+    branch_number = args.branch_number
+    if branch_number:
+        number = _parse_branch_number(branch_number)
+        if number is None:
+            return None
+    else:
+        number = _get_highest_from_specs(specs_dir) + 1
+    if number > _MAX_FEATURE_NUMBER:
+        rejected_number = branch_number or str(number)
+        number_label = "--number" if branch_number else "feature number"
+        print(
+            f"Error: {number_label} must be between 0 and "
+            f"{_MAX_FEATURE_NUMBER}, got '{rejected_number}'",
+            file=sys.stderr,
+        )
+        return None
+
+    feature_num = f"{number:03d}"
+    # Explicit numbers are preferences; auto-detected numbers already avoid existing prefixes.
+    if not branch_number:
+        return feature_num
+    requested_dir = specs_dir / _fit_branch_name(feature_num, branch_suffix)
+    if _has_spec_prefix_conflict(
+        specs_dir, feature_num, requested_dir, allow_existing=args.allow_existing
+    ):
+        return _renumber_conflict(specs_dir, feature_num)
+    return feature_num
+
+
+def _branch_name(feature_num: str, branch_suffix: str) -> str:
     original_branch_name = f"{feature_num}-{branch_suffix}"
     branch_name = _fit_branch_name(feature_num, branch_suffix)
 
@@ -379,68 +356,63 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         print(
-            f"[specify] Truncated to: {branch_name} "
-            f"({len(branch_name.encode('utf-8'))} bytes)",
+            f"[specify] Truncated to: {branch_name} ({len(branch_name.encode('utf-8'))} bytes)",
             file=sys.stderr,
         )
+    return branch_name
 
-    feature_dir = specs_dir / branch_name
-    spec_file = feature_dir / "spec.md"
 
-    if not args.dry_run:
-        if feature_dir.is_dir() and not args.allow_existing:
-            if args.use_timestamp:
-                print(
-                    f"Error: Feature directory '{feature_dir}' already exists. "
-                    "Rerun to get a new timestamp or use a different --short-name.",
-                    file=sys.stderr,
-                )
-            else:
-                print(
-                    f"Error: Feature directory '{feature_dir}' already exists. "
-                    "Please use a different feature name or specify a different "
-                    "number with --number.",
-                    file=sys.stderr,
-                )
-            return 1
-
-        template_content = None
-        needs_spec = not spec_file.is_file()
-        if needs_spec:
-            try:
-                template_content = resolve_template_content(
-                    "spec-template", repo_root
-                )
-            except TemplateResolutionError as exc:
-                print(f"Error: {exc}", file=sys.stderr)
-                return 1
-
-        feature_dir.mkdir(parents=True, exist_ok=True)
-
-        if needs_spec:
-            if template_content is not None:
-                spec_file.write_bytes(template_content.encode("utf-8"))
-            else:
-                print(
-                    "Warning: Spec template not found; created empty spec file",
-                    file=sys.stderr,
-                )
-                spec_file.touch()
-
-        # Persist to .specify/feature.json so downstream commands can find the
-        # feature, unless the orchestrator opted out via SPECIFY_FEATURE_NO_PERSIST (#4129).
-        if os.environ.get("SPECIFY_FEATURE_NO_PERSIST", "") not in ("1", "true"):
-            persist_feature_json(repo_root, f"specs/{branch_name}")
-
-        # Inform the user how to set feature state in their own shell.
-        feature_assignment, directory_assignment = _persistence_assignments(
-            branch_name,
-            str(feature_dir),
-            powershell=sys.platform == "win32",
+def _prepare_feature_files(
+    args: Args, repo_root: Path, feature_dir: Path, spec_file: Path
+) -> tuple[str, str] | None:
+    if feature_dir.is_dir() and not args.allow_existing:
+        suggestion = (
+            "Rerun to get a new timestamp or use a different --short-name."
+            if args.use_timestamp
+            else "Please use a different feature name or specify a different number with --number."
         )
-        print(f"# To persist: {feature_assignment}", file=sys.stderr)
-        print(f"#              {directory_assignment}", file=sys.stderr)
+        print(
+            f"Error: Feature directory '{feature_dir}' already exists. {suggestion}",
+            file=sys.stderr,
+        )
+        return None
 
+    template_content = None
+    needs_spec = not spec_file.is_file()
+    if needs_spec:
+        try:
+            template_content = resolve_template_content("spec-template", repo_root)
+        except TemplateResolutionError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return None
+
+    feature_dir.mkdir(parents=True, exist_ok=True)
+    if needs_spec:
+        if template_content is not None:
+            spec_file.write_bytes(template_content.encode("utf-8"))
+        else:
+            print("Warning: Spec template not found; created empty spec file", file=sys.stderr)
+            spec_file.touch()
+
+    # Let downstream commands find the feature unless the orchestrator opted out (#4129).
+    if os.environ.get("SPECIFY_FEATURE_NO_PERSIST", "") not in ("1", "true"):
+        persist_feature_json(repo_root, f"specs/{feature_dir.name}")
+
+    assignments = _persistence_assignments(
+        feature_dir.name, str(feature_dir), powershell=sys.platform == "win32"
+    )
+    print(f"# To persist: {assignments[0]}", file=sys.stderr)
+    print(f"#              {assignments[1]}", file=sys.stderr)
+    return assignments
+
+
+def _print_result(
+    args: Args,
+    feature_num: str,
+    branch_name: str,
+    spec_file: Path,
+    assignments: tuple[str, str] | None,
+) -> None:
     if args.json_mode:
         payload: dict[str, object] = {
             "BRANCH_NAME": branch_name,
@@ -454,9 +426,48 @@ def main(argv: list[str] | None = None) -> int:
         print(f"BRANCH_NAME: {branch_name}")
         print(f"SPEC_FILE: {spec_file}")
         print(f"FEATURE_NUM: {feature_num}")
-        if not args.dry_run:
-            print(f"# To persist in your shell: {feature_assignment}")
-            print(f"#                           {directory_assignment}")
+        if assignments is not None:
+            print(f"# To persist in your shell: {assignments[0]}")
+            print(f"#                           {assignments[1]}")
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parse_args(list(argv if argv is not None else sys.argv[1:]), sys.argv[0])
+
+    repo_root = get_repo_root(Path(__file__))
+    specs_dir = repo_root / "specs"
+    if not args.dry_run:
+        specs_dir.mkdir(parents=True, exist_ok=True)
+
+    branch_suffix = (
+        _clean_branch_name(args.short_name)
+        if args.short_name
+        else _generate_branch_name(args.description)
+    )
+    if not branch_suffix:
+        print(
+            "[specify] Warning: Feature name is empty after removing unsupported characters. "
+            "Use --short-name with letters or digits (for example, user-auth).",
+            file=sys.stderr,
+        )
+
+    feature_num = _select_feature_number(args, specs_dir, branch_suffix)
+    if feature_num is None:
+        return 1
+    if _MAX_BRANCH_LENGTH - (len(feature_num) + 1) <= 0:
+        print("Error: feature number is too long for a branch name", file=sys.stderr)
+        return 1
+
+    branch_name = _branch_name(feature_num, branch_suffix)
+    feature_dir = specs_dir / branch_name
+    spec_file = feature_dir / "spec.md"
+    assignments = None
+    if not args.dry_run:
+        assignments = _prepare_feature_files(args, repo_root, feature_dir, spec_file)
+        if assignments is None:
+            return 1
+
+    _print_result(args, feature_num, branch_name, spec_file, assignments)
     return 0
 
 

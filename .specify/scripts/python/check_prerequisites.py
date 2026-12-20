@@ -203,39 +203,24 @@ def _print_text_results(paths: FeaturePaths, include_tasks: bool) -> None:
         _check_file(paths.tasks, "tasks.md")
 
 
-def main(argv: list[str] | None = None) -> int:
-    args = _parse_args(list(argv if argv is not None else sys.argv[1:]))
-
-    try:
-        paths = get_feature_paths(
-            no_persist=args.paths_only,
-            script_file=Path(__file__),
-        )
-    except SystemExit as exc:
-        if exc.code == 0:
-            return 0
-        print("ERROR: Failed to resolve feature paths", file=sys.stderr)
-        return int(exc.code) if isinstance(exc.code, int) else 1
-
-    if args.paths_only:
-        _print_paths_only(paths, args.json_mode)
-        return 0
-
+def _validate_prerequisites(paths: FeaturePaths, args: Args) -> bool:
     if not paths.feature_dir.is_dir():
         print(f"ERROR: Feature directory not found: {paths.feature_dir}", file=sys.stderr)
         print(
-            f"Run {format_speckit_command('specify', paths.repo_root)} first to create the feature structure.",
+            f"Run {format_speckit_command('specify', paths.repo_root)} "
+            "first to create the feature structure.",
             file=sys.stderr,
         )
-        return 1
+        return False
 
     if not paths.impl_plan.is_file():
         print(f"ERROR: plan.md not found in {paths.feature_dir}", file=sys.stderr)
         print(
-            f"Run {format_speckit_command('plan', paths.repo_root)} first to create the implementation plan.",
+            f"Run {format_speckit_command('plan', paths.repo_root)} "
+            "first to create the implementation plan.",
             file=sys.stderr,
         )
-        return 1
+        return False
 
     if paths.impl_plan.stat().st_size == 0:
         print(f"ERROR: plan.md is empty in {paths.feature_dir}", file=sys.stderr)
@@ -245,31 +230,64 @@ def main(argv: list[str] | None = None) -> int:
             "with a valid plan template.",
             file=sys.stderr,
         )
-        return 1
+        return False
 
     if args.require_spec and not paths.feature_spec.is_file():
         print(f"ERROR: spec.md not found in {paths.feature_dir}", file=sys.stderr)
         print(
-            f"Run {format_speckit_command('specify', paths.repo_root)} first to create the feature specification.",
+            f"Run {format_speckit_command('specify', paths.repo_root)} "
+            "first to create the feature specification.",
             file=sys.stderr,
         )
-        return 1
+        return False
 
     if args.require_tasks and not paths.tasks.is_file():
         print(f"ERROR: tasks.md not found in {paths.feature_dir}", file=sys.stderr)
         print(
-            f"Run {format_speckit_command('tasks', paths.repo_root)} first to create the task list.",
+            f"Run {format_speckit_command('tasks', paths.repo_root)} "
+            "first to create the task list.",
             file=sys.stderr,
         )
+        return False
+    return True
+
+
+def _print_results(
+    paths: FeaturePaths, args: Args, docs: list[str], template_content: str | None
+) -> None:
+    if not args.json_mode:
+        _print_text_results(paths, args.include_tasks)
+        return
+    payload: dict[str, object] = {
+        "FEATURE_DIR": str(paths.feature_dir),
+        "AVAILABLE_DOCS": docs,
+    }
+    if args.template_name:
+        payload["TEMPLATE_CONTENT"] = template_content
+    sys.stdout.write(_json_line(payload))
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parse_args(list(argv if argv is not None else sys.argv[1:]))
+    try:
+        paths = get_feature_paths(no_persist=args.paths_only, script_file=Path(__file__))
+    except SystemExit as exc:
+        if exc.code == 0:
+            return 0
+        print("ERROR: Failed to resolve feature paths", file=sys.stderr)
+        return int(exc.code) if isinstance(exc.code, int) else 1
+
+    if args.paths_only:
+        _print_paths_only(paths, args.json_mode)
+        return 0
+    if not _validate_prerequisites(paths, args):
         return 1
 
     docs = _available_docs(paths, args.include_tasks)
     template_content = None
     if args.template_name:
         try:
-            template_content = resolve_template_content(
-                args.template_name, paths.repo_root
-            )
+            template_content = resolve_template_content(args.template_name, paths.repo_root)
         except TemplateResolutionError as exc:
             print(f"ERROR: {exc}", file=sys.stderr)
             return 1
@@ -281,18 +299,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 1
 
-    if args.json_mode:
-        payload: dict[str, object] = {
-            "FEATURE_DIR": str(paths.feature_dir),
-            "AVAILABLE_DOCS": docs,
-        }
-        if args.template_name:
-            payload["TEMPLATE_CONTENT"] = template_content
-        sys.stdout.write(
-            _json_line(payload)
-        )
-    else:
-        _print_text_results(paths, args.include_tasks)
+    _print_results(paths, args, docs, template_content)
     return 0
 
 

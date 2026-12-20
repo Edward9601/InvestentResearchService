@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -22,6 +23,7 @@ from research_engine.core.sec_ingestion import (
     load_ingestion_config,
     load_raw_bucket_name,
     parse_fetch_event,
+    read_run_scope_origin,
     sha256_hex,
     validate_complete_body,
     validate_response_identity,
@@ -35,6 +37,7 @@ VALID_EVENT = {
     "run_id": "slot-2026-11-27",
     "company": "AMD",
     "canonical_scope": ["AMD", "RDDT"],
+    "origin": "manual",
 }
 
 
@@ -69,8 +72,9 @@ class FakeTransport:
         url: str,
         headers: Mapping[str, str],
         timeout_seconds: float,
+        max_response_bytes: int,
     ) -> HttpResponse:
-        del url, timeout_seconds
+        del url, timeout_seconds, max_response_bytes
         assert "@" in headers["User-Agent"]
         self.calls += 1
         return self.response
@@ -178,6 +182,33 @@ def test_bind_run_scope_resumes_matching_delivery() -> None:
         first = bind_run_scope(s3, "research-state", event)
         second = bind_run_scope(s3, "research-state", event)
         assert first.run_id == second.run_id
+        assert first.origin == second.origin == "manual"
+
+
+def test_bind_run_scope_rejects_origin_conflict_and_reads_legacy_binding() -> None:
+    with mock_aws():
+        s3 = boto3.client("s3", region_name="us-east-1")
+        s3.create_bucket(Bucket="research-state")
+        manual = parse_fetch_event({**VALID_EVENT, "run_id": "scheduled-manual-test"})
+        bind_run_scope(s3, "research-state", manual)
+        scheduled = parse_fetch_event(
+            {**VALID_EVENT, "run_id": manual.run_id, "origin": "scheduled"}
+        )
+        with pytest.raises(RunScopeConflict):
+            bind_run_scope(s3, "research-state", scheduled)
+
+        legacy_run_id = "legacy-scheduled-run"
+        scope = scheduled.canonical_scope_key()
+        s3.put_object(
+            Bucket="research-state",
+            Key=f"run-scope/{legacy_run_id}.json",
+            Body=json.dumps({"run_id": legacy_run_id, "canonical_scope": scope}).encode(),
+        )
+        legacy_event = parse_fetch_event(
+            {**VALID_EVENT, "run_id": legacy_run_id, "origin": "scheduled"}
+        )
+        assert bind_run_scope(s3, "research-state", legacy_event).origin is None
+        assert read_run_scope_origin(s3, "research-state", legacy_run_id) is None
 
 
 def test_bind_run_scope_conditionally_creates_before_reading_missing_key() -> None:
@@ -233,7 +264,11 @@ def test_fetch_handler_calls_injected_processor_after_scope_binding() -> None:
         assert result == {"status": "processed", "run_id": VALID_EVENT["run_id"]}
 
 
-def test_fetch_handler_archives_response_and_defers_next_item() -> None:
+def test_fetch_handler_archives_response_and_defers_next_item(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    run_id = "test-only-sensitive-run-id"
+    contact = "maintainer@example.com"
     with mock_aws():
         ssm = boto3.client("ssm", region_name="us-east-1")
         s3 = boto3.client("s3", region_name="us-east-1")
@@ -252,12 +287,12 @@ def test_fetch_handler_archives_response_and_defers_next_item() -> None:
                 }
             ).encode(),
         )
-        body = (FIXTURE_DIR / "amd-companyfacts.json").read_bytes()
+        body = json.dumps({"cik": 2488, "untrusted_text": contact}).encode()
         transport = FakeTransport(HttpResponse(status=200, headers={}, body=body))
         scheduler = FakeScheduler()
 
         result = fetch_handler(
-            VALID_EVENT,
+            {**VALID_EVENT, "run_id": run_id},
             SimpleNamespace(
                 invoked_function_arn="arn:aws:lambda:us-east-1:123456789012:function:fetch"
             ),
@@ -274,12 +309,26 @@ def test_fetch_handler_archives_response_and_defers_next_item() -> None:
         assert transport.calls == 1
         assert len(scheduler.schedules) == 1
         scheduled_event = json.loads(str(scheduler.schedules[0]["Target"]["Input"]))
-        assert scheduled_event["run_id"] == VALID_EVENT["run_id"]
+        assert scheduled_event["run_id"] == run_id
         receipts = s3.list_objects_v2(
             Bucket="research-raw",
-            Prefix=f"receipts/{VALID_EVENT['run_id']}/amd-companyfacts/",
+            Prefix=f"receipts/{run_id}/amd-companyfacts/",
         )
         assert len(receipts["Contents"]) == 1
+        events = {
+            record.message: record.__dict__
+            for record in caplog.records
+            if record.name.startswith("research_engine.")
+        }
+        assert events["sec_fetch_run_started"]["company"] == "AMD"
+        assert events["sec_fetch_receipt_created"]["dataset"] == "companyfacts"
+        deferral = events["sec_fetch_rate_state_deferred"]
+        assert deferral["dataset"] == "submissions"
+        assert deferral["not_before"] == (NOW + timedelta(seconds=0.2)).isoformat()
+        for record in events.values():
+            assert record["run_log_id"] == sha256_hex(run_id.encode())
+            assert run_id not in repr(record)
+            assert contact not in repr(record)
 
 
 def test_fetch_handler_does_not_refetch_while_receipt_is_pending() -> None:
@@ -341,16 +390,41 @@ def test_fetch_handler_does_not_refetch_while_receipt_is_pending() -> None:
         )
 
         assert result["status"] == "pending_receipt"
-        assert transport.calls == 0
+        assert result["pending_items"] == ["amd-companyfacts"]
+        # The pending item is not refetched, but the other dataset still proceeds.
+        assert result["completed_items"] == ["amd-submissions"]
+        assert transport.calls == 1
 
 
-def test_process_handler_reads_s3_receipt_and_commits_outcome() -> None:
+@pytest.mark.parametrize(
+    ("http_status", "log_event", "reason"),
+    [
+        (200, "sec_receipt_validated", "validated"),
+        (503, "sec_receipt_validation_failed", "http_error"),
+    ],
+)
+def test_process_handler_reads_s3_receipt_and_commits_outcome(
+    http_status: int, log_event: str, reason: str, caplog: pytest.LogCaptureFixture
+) -> None:
     with mock_aws():
         ssm = boto3.client("ssm", region_name="us-east-1")
         s3 = boto3.client("s3", region_name="us-east-1")
         _put_parameters(ssm)
         s3.create_bucket(Bucket="research-raw")
+        s3.create_bucket(Bucket="research-state")
         _enable_versioning(s3, "research-raw")
+        bind_run_scope(
+            s3,
+            "research-state",
+            parse_fetch_event(
+                {
+                    "run_id": "run-1",
+                    "company": "AMD",
+                    "canonical_scope": ["AMD"],
+                    "origin": "manual",
+                }
+            ),
+        )
         body = b'{"cik":"0000002488"}'
         captured = capture_raw_object(
             s3,
@@ -371,7 +445,7 @@ def test_process_handler_reads_s3_receipt_and_commits_outcome() -> None:
                 attempt_id="attempt-1",
                 sha256=captured.sha256,
                 size=captured.size,
-                http_status=200,
+                http_status=http_status,
                 retrieved_at=NOW,
             ),
         )
@@ -394,24 +468,49 @@ def test_process_handler_reads_s3_receipt_and_commits_outcome() -> None:
         )
 
         assert result == {"batchItemFailures": []}
-        assert s3.get_object(
+        markers = s3.list_objects_v2(
             Bucket="research-raw",
-            Key="item-success/run-1/amd-companyfacts.json",
+            Prefix="item-success/run-1/amd-companyfacts.json",
         )
+        assert bool(markers.get("Contents")) == (http_status == 200)
         assert s3.get_object(
             Bucket="research-raw",
             Key="outcomes/run-1/amd-companyfacts/attempt-1.json",
         )
+        [logged] = [record.__dict__ for record in caplog.records if record.message == log_event]
+        [started] = [
+            record.__dict__
+            for record in caplog.records
+            if record.message == "sec_receipt_processing_started"
+        ]
+        assert (logged["company"], logged["dataset"], logged["reason"]) == (
+            "AMD",
+            "companyfacts",
+            reason,
+        )
+        assert started["run_log_id"] == logged["run_log_id"] == sha256_hex(b"run-1")
 
 
-def test_scheduled_full_success_emits_one_heartbeat(capsys: pytest.CaptureFixture[str]) -> None:
+def test_scheduled_full_success_records_marker_once_without_metrics(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     with mock_aws():
         ssm = boto3.client("ssm", region_name="us-east-1")
         s3 = boto3.client("s3", region_name="us-east-1")
         _put_parameters(ssm)
         s3.create_bucket(Bucket="research-raw")
+        s3.create_bucket(Bucket="research-state")
         _enable_versioning(s3, "research-raw")
         run_id = "scheduled-2026-12-09T12:00:00Z"
+        scheduled_event = parse_fetch_event(
+            {
+                "run_id": run_id,
+                "company": "AMD",
+                "canonical_scope": ["AMD", "RDDT"],
+                "origin": "scheduled",
+            }
+        )
+        bind_run_scope(s3, "research-state", scheduled_event)
         sqs_records: list[dict[str, str]] = []
 
         for filename in (
@@ -459,71 +558,46 @@ def test_scheduled_full_success_emits_one_heartbeat(capsys: pytest.CaptureFixtur
             sqs_records.append({"messageId": item_id, "body": json.dumps(notification)})
 
         event = {"Records": sqs_records}
-        result = process_sqs_handler(
-            event,
-            None,
-            s3=s3,
-            environment="dev",
-            settings=_settings(),
-        )
+        result = process_sqs_handler(event, None, s3=s3, settings=_settings())
         assert result == {"batchItemFailures": []}
-        emitted = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
-        assert len(emitted) == 1
-        assert emitted[0]["ScheduledRunHeartbeat"] == 1
-        assert emitted[0]["environment"] == "dev"
-        assert s3.get_object(
-            Bucket="research-raw",
-            Key=f"scheduled-run-success/{run_id}.json",
-        )
+        marker_key = f"scheduled-run-success/{run_id}.json"
+        first_marker = s3.get_object(Bucket="research-raw", Key=marker_key)["Body"].read()
+        assert json.loads(first_marker)["status"] == "success"
 
-        repeated = process_sqs_handler(
-            event,
-            None,
-            s3=s3,
-            environment="dev",
-            settings=_settings(),
-        )
+        repeated = process_sqs_handler(event, None, s3=s3, settings=_settings())
         assert repeated == {"batchItemFailures": []}
-        replayed = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
-        assert len(replayed) == 1
-        assert replayed[0]["_aws"]["Timestamp"] == emitted[0]["_aws"]["Timestamp"]
+        # Replays must not rewrite the immutable completion evidence.
+        assert s3.get_object(Bucket="research-raw", Key=marker_key)["Body"].read() == first_marker
+        assert capsys.readouterr().out == ""
 
 
-def test_stale_scheduled_run_replay_does_not_emit_heartbeat(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
+def test_manual_prefixed_run_never_creates_scheduled_success_marker() -> None:
     with mock_aws():
-        ssm = boto3.client("ssm", region_name="us-east-1")
         s3 = boto3.client("s3", region_name="us-east-1")
-        _put_parameters(ssm)
         s3.create_bucket(Bucket="research-raw")
+        s3.create_bucket(Bucket="research-state")
         _enable_versioning(s3, "research-raw")
-        run_id = "scheduled-old"
-        item_ids = (
+        run_id = "scheduled-manual-run"
+        event = parse_fetch_event(
+            {
+                "run_id": run_id,
+                "company": "AMD",
+                "canonical_scope": ["AMD"],
+                "origin": "manual",
+            }
+        )
+        bind_run_scope(s3, "research-state", event)
+        for item_id in (
             "amd-companyfacts",
             "amd-submissions",
             "rddt-companyfacts",
             "rddt-submissions",
-        )
-        for item_id in item_ids:
+        ):
             s3.put_object(
                 Bucket="research-raw",
                 Key=f"item-success/{run_id}/{item_id}.json",
                 Body=b"{}",
             )
-        completed_at = datetime.now(UTC) - timedelta(hours=27)
-        s3.put_object(
-            Bucket="research-raw",
-            Key=f"scheduled-run-success/{run_id}.json",
-            Body=json.dumps(
-                {
-                    "run_id": run_id,
-                    "status": "success",
-                    "completed_at": completed_at.isoformat(),
-                    "item_ids": list(item_ids),
-                }
-            ).encode(),
-        )
 
         body = (FIXTURE_DIR / "amd-companyfacts.json").read_bytes()
         captured = capture_raw_object(
@@ -546,7 +620,7 @@ def test_stale_scheduled_run_replay_does_not_emit_heartbeat(
                 sha256=captured.sha256,
                 size=captured.size,
                 http_status=200,
-                retrieved_at=completed_at,
+                retrieved_at=NOW,
             ),
         )
         notification = {
@@ -561,14 +635,137 @@ def test_stale_scheduled_run_replay_does_not_emit_heartbeat(
         }
 
         result = process_sqs_handler(
-            {"Records": [{"messageId": "old-run", "body": json.dumps(notification)}]},
+            {"Records": [{"messageId": "manual-prefixed", "body": json.dumps(notification)}]},
             None,
             s3=s3,
             settings=_settings(),
         )
 
         assert result == {"batchItemFailures": []}
-        assert capsys.readouterr().out == ""
+        assert not s3.list_objects_v2(
+            Bucket="research-raw",
+            Prefix=f"scheduled-run-success/{run_id}.json",
+        ).get("Contents")
+
+
+def test_process_handler_does_not_log_secrets_contacts_or_untrusted_record_fields(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    secret = "test-only-secret-value"
+    contact = "test-contact@example.com"
+    key = "raw/test-private-key"
+
+    def fail_receipt(_notification: Mapping[str, object]) -> None:
+        raise RuntimeError(f"{secret} {contact} {key}")
+
+    with caplog.at_level(logging.WARNING, logger="research_engine.handlers.sec_process"):
+        result = process_sqs_handler(
+            {"Records": [{"messageId": secret, "body": json.dumps({"Records": [key, contact]})}]},
+            None,
+            processor=fail_receipt,
+            settings=_settings(),
+        )
+
+    assert result == {"batchItemFailures": [{"itemIdentifier": secret}]}
+    [record] = [r for r in caplog.records if r.getMessage() == "sec_receipt_processing_failed"]
+    assert record.__dict__["reason"] == "processing_failed"
+    assert record.exc_info is None
+    # Lambda JSON includes `extra`, so inspect the entire emitted record, not just caplog.text.
+    for value in (secret, contact, key):
+        assert value not in repr(record.__dict__)
+
+
+def test_process_handler_logs_receipt_scoped_failure_without_raw_key(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    raw_key = "raw/test-private-raw-key"
+    with mock_aws():
+        ssm = boto3.client("ssm", region_name="us-east-1")
+        s3 = boto3.client("s3", region_name="us-east-1")
+        _put_parameters(ssm)
+        s3.create_bucket(Bucket="research-raw")
+        s3.create_bucket(Bucket="research-state")
+        _enable_versioning(s3, "research-raw")
+        receipt_key = "receipts/run-2/amd-companyfacts/attempt-1.json"
+        # The referenced raw version does not exist, so process_receipt raises mid-way.
+        s3.put_object(
+            Bucket="research-raw",
+            Key=receipt_key,
+            Body=json.dumps(
+                {
+                    "run_id": "run-2",
+                    "item_id": "amd-companyfacts",
+                    "attempt_id": "attempt-1",
+                    "raw_key": raw_key,
+                    "raw_version_id": "missing-version",
+                    "sha256": "0" * 64,
+                    "size": 10,
+                    "http_status": 200,
+                }
+            ).encode(),
+        )
+        notification = {
+            "Records": [
+                {
+                    "s3": {
+                        "bucket": {"name": "research-raw"},
+                        "object": {"key": quote(receipt_key, safe="/")},
+                    }
+                }
+            ]
+        }
+
+        with caplog.at_level(logging.INFO):
+            result = process_sqs_handler(
+                {"Records": [{"messageId": "message-2", "body": json.dumps(notification)}]},
+                None,
+                s3=s3,
+                settings=_settings(),
+            )
+
+    assert result == {"batchItemFailures": [{"itemIdentifier": "message-2"}]}
+    [failed] = [r for r in caplog.records if r.getMessage() == "sec_receipt_processing_failed"]
+    assert failed.__dict__["reason"] == "processing_failed"
+    assert failed.__dict__["run_log_id"] == sha256_hex(b"run-2")
+    assert (failed.__dict__["company"], failed.__dict__["dataset"]) == ("AMD", "companyfacts")
+    assert failed.exc_info is None
+    for record in caplog.records:
+        assert raw_key not in repr(record.__dict__)
+        assert receipt_key not in repr(record.__dict__)
+
+
+def test_process_handler_fails_message_for_non_receipt_key() -> None:
+    notification = {
+        "Records": [{"s3": {"bucket": {"name": "research-raw"}, "object": {"key": "raw/abc"}}}]
+    }
+    result = process_sqs_handler(
+        {"Records": [{"messageId": "m-1", "body": json.dumps(notification)}]},
+        None,
+        settings=_settings(),
+    )
+    assert result == {"batchItemFailures": [{"itemIdentifier": "m-1"}]}
+
+
+@pytest.mark.parametrize(
+    "notification",
+    [
+        {},
+        {"Records": ["bad"]},
+        {"Records": [{"s3": "bad"}]},
+        {"Records": [{"s3": {"bucket": {"name": "other"}, "object": {"key": "receipts/x"}}}]},
+    ],
+)
+def test_process_handler_rejects_malformed_notifications(
+    notification: Mapping[str, object],
+) -> None:
+    result = process_sqs_handler(
+        {"Records": ["not-a-record", {"messageId": "m-1", "body": json.dumps(notification)}]},
+        None,
+        settings=_settings(),
+    )
+    assert result == {
+        "batchItemFailures": [{"itemIdentifier": "unknown"}, {"itemIdentifier": "m-1"}]
+    }
 
 
 def test_s3_test_event_is_ignored_by_processing_handler() -> None:
@@ -675,3 +872,70 @@ def test_oversized_and_interrupted_bodies_fail_closed() -> None:
         validate_complete_body(b"x" * 101, max_bytes=100)
     with pytest.raises(ValueError, match="empty"):
         validate_complete_body(b"", max_bytes=100)
+
+
+def test_fetch_handler_reports_run_scope_conflict_without_fetching(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with mock_aws():
+        ssm = boto3.client("ssm", region_name="us-east-1")
+        s3 = boto3.client("s3", region_name="us-east-1")
+        _put_parameters(ssm)
+        s3.create_bucket(Bucket="research-state")
+        bind_run_scope(
+            s3,
+            "research-state",
+            parse_fetch_event(
+                {"run_id": VALID_EVENT["run_id"], "company": "AMD", "canonical_scope": ["AMD"]}
+            ),
+        )
+        transport = FakeTransport(HttpResponse(status=200, headers={}, body=b"{}"))
+        result = fetch_handler(
+            VALID_EVENT, None, ssm=ssm, s3=s3, transport=transport, settings=_settings()
+        )
+        assert result == {"run_id": VALID_EVENT["run_id"], "status": "run_scope_conflict"}
+        assert transport.calls == 0
+        [conflict] = [
+            record.__dict__
+            for record in caplog.records
+            if record.message == "sec_fetch_run_scope_conflict"
+        ]
+        assert conflict["company"] == "AMD"
+        assert conflict["origin"] == "manual"
+
+
+def test_lambda_entry_points_delegate(monkeypatch: pytest.MonkeyPatch) -> None:
+    from research_engine.handlers import sec_fetch, sec_process
+
+    monkeypatch.setattr(sec_fetch, "fetch_handler", lambda event, context: {"status": "ok"})
+    assert sec_fetch.lambda_handler({}, None) == {"status": "ok"}
+    assert sec_process.lambda_handler({"Records": []}, None) == {"batchItemFailures": []}
+    with pytest.raises(ValueError, match="Records"):
+        sec_process.lambda_handler({}, None)
+
+
+@pytest.mark.parametrize("record", [{"messageId": "m-1"}, {"messageId": "m-1", "body": "[]"}])
+def test_process_handler_fails_messages_without_notification_body(
+    record: dict[str, object],
+) -> None:
+    result = process_sqs_handler({"Records": [record]}, None, settings=_settings())
+    assert result == {"batchItemFailures": [{"itemIdentifier": "m-1"}]}
+
+
+def test_process_handler_fails_message_for_non_object_receipt() -> None:
+    with mock_aws():
+        s3 = boto3.client("s3", region_name="us-east-1")
+        s3.create_bucket(Bucket="research-raw")
+        s3.put_object(Bucket="research-raw", Key="receipts/r/a.json", Body=b"[]")
+        notification = {
+            "Records": [
+                {"s3": {"bucket": {"name": "research-raw"}, "object": {"key": "receipts/r/a.json"}}}
+            ]
+        }
+        result = process_sqs_handler(
+            {"Records": [{"messageId": "m-1", "body": json.dumps(notification)}]},
+            None,
+            s3=s3,
+            settings=_settings(),
+        )
+        assert result == {"batchItemFailures": [{"itemIdentifier": "m-1"}]}

@@ -12,6 +12,11 @@ from typing import Protocol, cast
 
 from botocore.exceptions import ClientError  # type: ignore[import-untyped]
 
+from research_engine.core.logging import get_logger, run_log_id, safe_error_context
+from research_engine.core.sec_ingestion import parse_item_id, validate_response_identity
+
+logger = get_logger(__name__)
+
 
 class ArchiveError(RuntimeError):
     """Raised for lost, mismatched, or uncertain archive writes."""
@@ -281,16 +286,16 @@ def record_scheduled_run_success(
 ) -> datetime | None:
     """
     Conditionally record full scheduled success after all four item markers exist.
-    This function checks for the existence of success markers for all required items in a scheduled run.
-    If all markers are found, it records a success marker for the entire run.
+
+    The marker is immutable evidence that every admitted company/dataset item of a
+    scheduled run was validated; partial and manual runs never create one.
     param: s3: The S3 client used to interact with the storage backend.
     param: bucket_name: The name of the S3 bucket where success markers are stored.
     param: run_id: The identifier of the scheduled run.
     param: completed_at: The timestamp when the scheduled run was completed.
-    return: The completion time in UTC if the success marker was recorded, otherwise None.
+    return: The UTC completion time stored in the marker, or None if items are missing.
+    raise ArchiveError: If the listing, write or existing marker is invalid.
     """
-    if not run_id.startswith("scheduled-"):
-        raise ValueError("scheduled run identity must use the reserved scheduled- prefix")
     if completed_at.tzinfo is None or completed_at.utcoffset() is None:
         raise ValueError("scheduled run completion time must be timezone-aware")
 
@@ -309,7 +314,7 @@ def record_scheduled_run_success(
         if isinstance((key := item.get("Key")), str)
     }
     required = {f"item-success/{run_id}/{item_id}.json" for item_id in SCHEDULED_RUN_ITEM_IDS}
-    # Partial and manual runs cannot refresh the stale-run alarm.
+    # Partial and manual runs are not full scheduled successes.
     if not required.issubset(found):
         return None
 
@@ -325,7 +330,7 @@ def record_scheduled_run_success(
     ).encode("utf-8")
     marker_key = f"scheduled-run-success/{run_id}.json"
     try:
-        # A create-only marker prevents duplicate SQS deliveries refreshing the heartbeat.
+        # Create-only so duplicate SQS deliveries cannot rewrite the original completion time.
         s3.put_object(
             Bucket=bucket_name,
             Key=marker_key,
@@ -338,36 +343,40 @@ def record_scheduled_run_success(
         code = exc.response.get("Error", {}).get("Code")
         if code in {"PreconditionFailed", "412"}:
             # Reuse the stored time so an SQS retry cannot make an old run appear new.
-            try:
-                existing_response = s3.get_object(Bucket=bucket_name, Key=marker_key)
-            except ClientError as read_exc:
-                raise ArchiveError("existing scheduled run marker could not be read") from read_exc
-            body_stream = existing_response.get("Body")
-            if body_stream is None:
-                raise ArchiveError("existing scheduled run marker body is unavailable") from exc
-            try:
-                existing_marker = json.loads(cast(BodyStream, body_stream).read())
-            except (json.JSONDecodeError, UnicodeDecodeError) as parse_exc:
-                raise ArchiveError("existing scheduled run marker is invalid") from parse_exc
-            if (
-                not isinstance(existing_marker, Mapping)
-                or existing_marker.get("run_id") != run_id
-                or existing_marker.get("status") != "success"
-            ):
-                raise ArchiveError("existing scheduled run marker is invalid") from exc
-            existing_time = existing_marker.get("completed_at")
-            if not isinstance(existing_time, str):
-                raise ArchiveError("existing scheduled run marker has no completion time") from exc
-            try:
-                parsed_time = datetime.fromisoformat(existing_time)
-            except ValueError as parse_exc:
-                raise ArchiveError("existing scheduled run marker time is invalid") from parse_exc
-            if parsed_time.tzinfo is None or parsed_time.utcoffset() is None:
-                raise ArchiveError(
-                    "existing scheduled run marker time is not timezone-aware"
-                ) from exc
-            return parsed_time.astimezone(UTC)
+            return _read_scheduled_run_success(s3, bucket_name, marker_key, run_id, exc)
         raise ArchiveError("scheduled run success marker write failed") from exc
+
+
+def _read_scheduled_run_success(
+    s3: S3Store, bucket_name: str, marker_key: str, run_id: str, conflict: ClientError
+) -> datetime:
+    try:
+        response = s3.get_object(Bucket=bucket_name, Key=marker_key)
+    except ClientError as exc:
+        raise ArchiveError("existing scheduled run marker could not be read") from exc
+    body_stream = response.get("Body")
+    if body_stream is None:
+        raise ArchiveError("existing scheduled run marker body is unavailable") from conflict
+    try:
+        marker = json.loads(cast(BodyStream, body_stream).read())
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise ArchiveError("existing scheduled run marker is invalid") from exc
+    if (
+        not isinstance(marker, Mapping)
+        or marker.get("run_id") != run_id
+        or marker.get("status") != "success"
+    ):
+        raise ArchiveError("existing scheduled run marker is invalid") from conflict
+    existing_time = marker.get("completed_at")
+    if not isinstance(existing_time, str):
+        raise ArchiveError("existing scheduled run marker has no completion time") from conflict
+    try:
+        parsed_time = datetime.fromisoformat(existing_time)
+    except ValueError as exc:
+        raise ArchiveError("existing scheduled run marker time is invalid") from exc
+    if parsed_time.tzinfo is None or parsed_time.utcoffset() is None:
+        raise ArchiveError("existing scheduled run marker time is not timezone-aware") from conflict
+    return parsed_time.astimezone(UTC)
 
 
 def process_receipt(
@@ -380,54 +389,56 @@ def process_receipt(
     Verify a receipt's exact raw version, validate SEC identity, and record outcome.
     param: s3: The S3 client used to interact with the storage backend.
     param: bucket_name: The name of the S3 bucket where the raw object is stored.
-    param: receipt: The retrieval receipt containing metadata about the raw object and retrieval attempt.
+    param: receipt: Receipt metadata about the raw object and retrieval attempt.
     return: A mapping representing the outcome of processing the receipt.
     raise ArchiveError: If the receipt is invalid or the raw object fails verification.
     """
-    required = ("run_id", "item_id", "attempt_id", "raw_key", "raw_version_id", "sha256", "size")
-    # Check that all required string fields are present in the receipt.
-    if not all(isinstance(receipt.get(field), str) for field in required[:6]):
+    required = ("run_id", "item_id", "attempt_id", "raw_key", "raw_version_id", "sha256")
+    if not all(isinstance(receipt.get(field), str) for field in required):
         raise ArchiveError("invalid receipt identity")
     receipt_size = receipt.get("size")
-    # Check that the size field is a valid integer.
-    if not isinstance(receipt_size, int):
+    # bool is an int subclass, so reject it explicitly as a size.
+    if not isinstance(receipt_size, int) or isinstance(receipt_size, bool):
         raise ArchiveError("invalid receipt size")
+    item_id = str(receipt["item_id"])
+    try:
+        company, dataset = parse_item_id(item_id)
+    except ValueError as exc:
+        # Unknown items must not be validated against another company's CIK.
+        raise ArchiveError("receipt references an unknown SEC item") from exc
+    run_id = str(receipt["run_id"])
+    log_context = {"company": company, "dataset": dataset, "run_log_id": run_log_id(run_id)}
+    logger.info("sec_receipt_processing_started", extra=log_context)
     raw_key = str(receipt["raw_key"])
     raw_version_id = str(receipt["raw_version_id"])
     sha256 = str(receipt["sha256"])
     size = receipt_size
-    body = verify_raw_version(s3, bucket_name=bucket_name, key=raw_key,
+    body = verify_raw_version(
+        s3,
+        bucket_name=bucket_name,
+        key=raw_key,
         version_id=raw_version_id,
         sha256=sha256,
         size=size,
     )
 
     http_status = receipt.get("http_status")
-    item_id = str(receipt["item_id"])
-    company = "AMD" if item_id.startswith("AMD-") or item_id.startswith("amd-") else "RDDT"
-    if not isinstance(http_status, int):
+    if not isinstance(http_status, int) or isinstance(http_status, bool):
         outcome_status = "failed"
         reason = "integrity_mismatch"
-    elif http_status != 200:
-        outcome_status = "failed"
-        reason = "http_error"
     else:
         try:
-            parsed = json.loads(body)
-            returned_cik = parsed.get("cik") if isinstance(parsed, dict) else None
-            expected = {"AMD": "0000002488", "RDDT": "0001713445"}[company]
-            normalized = str(returned_cik).zfill(10) if isinstance(returned_cik, (int, str)) else ""
-            if normalized != expected:
-                outcome_status = "failed"
-                reason = "cik_mismatch"
-            else:
-                outcome_status = "success"
-                reason = "validated"
-        except (json.JSONDecodeError, UnicodeDecodeError):
+            identity = validate_response_identity(
+                body, http_status=http_status, company=company, dataset=dataset
+            )
+        except ValueError:
+            # Non-JSON or non-object bodies are completed responses that failed parsing.
             outcome_status = "failed"
             reason = "invalid_json"
+        else:
+            outcome_status = str(identity["status"])
+            reason = str(identity.get("reason", "validated"))
 
-    run_id = str(receipt["run_id"])
     attempt_id = str(receipt["attempt_id"])
     outcome: dict[str, object] = {
         "status": outcome_status,
@@ -446,4 +457,14 @@ def process_receipt(
         outcome=outcome,
         success_receipt_key=success_receipt_key if outcome_status == "success" else None,
     )
+    if outcome_status == "success":
+        logger.info(
+            "sec_receipt_validated",
+            extra={**log_context, "reason": "validated"},
+        )
+    else:
+        logger.error(
+            "sec_receipt_validation_failed",
+            extra=safe_error_context(reason, **log_context),
+        )
     return outcome

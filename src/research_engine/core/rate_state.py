@@ -106,12 +106,14 @@ def persist_rate_state(
     *,
     bucket_name: str,
     state: RateState,
+    key: str = "rate-state/current.json",
 ) -> str:
     """
     Persist state through a conditional write and return its next ETag revision.
     param: s3: The S3 text store instance used for persisting the state.
     param: bucket_name: The name of the S3 bucket where the state is stored.
     param: state: The RateState instance to be persisted.
+    param: key: The key of the state object; must match the key used to load it.
     return: The next ETag revision string after the successful write.
     """
     body = json.dumps(
@@ -125,7 +127,7 @@ def persist_rate_state(
     try:
         response = s3.put_object(
             Bucket=bucket_name,
-            Key="rate-state/current.json",
+            Key=key,
             Body=body,
             IfMatch=state.revision,
             ContentType="application/json",

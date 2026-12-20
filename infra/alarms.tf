@@ -58,6 +58,26 @@ resource "aws_cloudwatch_metric_alarm" "processing_dlq" {
   depends_on = [aws_sns_topic_policy.alarms]
 }
 
+resource "aws_cloudwatch_metric_alarm" "missing_receipt_outcomes" {
+  alarm_name          = "${var.name_prefix}-${var.environment}-missing-receipt-outcomes"
+  comparison_operator = "GreaterThanThreshold"
+  evaluation_periods  = 1
+  metric_name         = "MissingReceiptOutcomes"
+  namespace           = "ResearchEngine/SEC"
+  period              = 300
+  statistic           = "Maximum"
+  threshold           = 0
+  treat_missing_data  = "notBreaching"
+  alarm_description   = "Operator reconciliation found receipts without completed outcomes."
+  alarm_actions       = [aws_sns_topic.alarms.arn]
+  dimensions = {
+    Environment = var.environment
+  }
+  tags = local.common_tags
+
+  depends_on = [aws_sns_topic_policy.alarms]
+}
+
 resource "aws_cloudwatch_metric_alarm" "scheduler_target_errors" {
   alarm_name          = "${var.name_prefix}-${var.environment}-scheduler-target-errors"
   comparison_operator = "GreaterThanThreshold"
@@ -72,28 +92,6 @@ resource "aws_cloudwatch_metric_alarm" "scheduler_target_errors" {
   alarm_actions       = [aws_sns_topic.alarms.arn]
   dimensions = {
     ScheduleGroup = "default"
-  }
-  tags = local.common_tags
-
-  depends_on = [aws_sns_topic_policy.alarms]
-}
-
-resource "aws_cloudwatch_metric_alarm" "scheduled_run_stale" {
-  alarm_name          = "${var.name_prefix}-${var.environment}-scheduled-run-stale"
-  comparison_operator = "LessThanThreshold"
-  evaluation_periods  = 26
-  datapoints_to_alarm = 26
-  metric_name         = "ScheduledRunHeartbeat"
-  namespace           = "ResearchEngine/SEC"
-  period              = 3600
-  statistic           = "Maximum"
-  threshold           = 1
-  treat_missing_data  = "breaching"
-  alarm_description   = "No full scheduled SEC run completed for 26 hours after activation or last success."
-  alarm_actions       = [aws_sns_topic.alarms.arn]
-  dimensions = {
-    service     = "sec-ingestion"
-    environment = var.environment
   }
   tags = local.common_tags
 

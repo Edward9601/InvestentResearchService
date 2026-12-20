@@ -46,6 +46,12 @@ resource "aws_iam_role" "evidence" {
   tags               = merge(local.common_tags, { purpose = "read-only-evidence" })
 }
 
+resource "aws_iam_role" "reconciliation" {
+  name               = "${var.name_prefix}-${var.environment}-reconciliation"
+  assume_role_policy = data.aws_iam_policy_document.evidence_assume.json
+  tags               = merge(local.common_tags, { purpose = "receipt-reconciliation" })
+}
+
 resource "aws_iam_role_policy_attachment" "fetch_basic" {
   role       = aws_iam_role.fetch.name
   policy_arn = "arn:${local.partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
@@ -96,15 +102,13 @@ data "aws_iam_policy_document" "fetch" {
     }
   }
 
+  # Fetch only captures raw bytes and receipts; outcomes and success markers belong to processing.
   statement {
     sid     = "ArchiveConditionalEvidenceWrites"
     actions = ["s3:PutObject", "s3:GetObject", "s3:GetObjectVersion"]
     resources = [
       "${aws_s3_bucket.evidence.arn}/raw/*",
-      "${aws_s3_bucket.evidence.arn}/receipts/*",
-      "${aws_s3_bucket.evidence.arn}/run-scope/*",
-      "${aws_s3_bucket.evidence.arn}/outcomes/*",
-      "${aws_s3_bucket.evidence.arn}/item-success/*"
+      "${aws_s3_bucket.evidence.arn}/receipts/*"
     ]
   }
 
@@ -151,14 +155,10 @@ data "aws_iam_policy_document" "fetch" {
     resources = [aws_sqs_queue.fetch_dlq.arn]
   }
 
+  # Retries are one-time schedules that delete themselves, so create is the only call needed.
   statement {
-    sid = "DeferredOneTimeSchedulerControl"
-    actions = [
-      "scheduler:CreateSchedule",
-      "scheduler:GetSchedule",
-      "scheduler:UpdateSchedule",
-      "scheduler:DeleteSchedule"
-    ]
+    sid     = "DeferredOneTimeSchedulerControl"
+    actions = ["scheduler:CreateSchedule"]
     resources = [
       "arn:${local.partition}:scheduler:${var.aws_region}:${local.account_id}:schedule/default/sec-retry-*"
     ]
@@ -184,6 +184,12 @@ resource "aws_iam_role_policy" "fetch" {
 }
 
 data "aws_iam_policy_document" "processing" {
+  statement {
+    sid       = "ReadImmutableRunOriginBinding"
+    actions   = ["s3:GetObject"]
+    resources = ["${aws_s3_bucket.state.arn}/run-scope/*"]
+  }
+
   statement {
     sid     = "ReadReceiptAndRawEvidence"
     actions = ["s3:GetObject", "s3:GetObjectVersion"]
@@ -247,6 +253,14 @@ resource "aws_iam_role_policy" "processing" {
 
 data "aws_iam_policy_document" "evidence" {
   statement {
+    sid     = "ReadImmutableRunScopeBindings"
+    actions = ["s3:GetObject"]
+    resources = [
+      "${aws_s3_bucket.state.arn}/run-scope/*"
+    ]
+  }
+
+  statement {
     sid     = "ReadImmutableEvidenceOnly"
     actions = ["s3:GetObject", "s3:GetObjectVersion", "s3:ListBucket", "s3:ListBucketVersions"]
     resources = [
@@ -264,4 +278,59 @@ resource "aws_iam_role_policy" "evidence" {
   name   = "read-only-sec-evidence"
   role   = aws_iam_role.evidence.id
   policy = data.aws_iam_policy_document.evidence.json
+}
+
+data "aws_iam_policy_document" "reconciliation" {
+  statement {
+    sid       = "ReadRunScopeBindings"
+    actions   = ["s3:GetObject"]
+    resources = ["${aws_s3_bucket.state.arn}/run-scope/*"]
+  }
+
+  statement {
+    sid     = "ReadRunEvidence"
+    actions = ["s3:GetObject"]
+    resources = [
+      "${aws_s3_bucket.evidence.arn}/receipts/*",
+      "${aws_s3_bucket.evidence.arn}/outcomes/*",
+      "${aws_s3_bucket.evidence.arn}/item-success/*",
+    ]
+  }
+
+  statement {
+    sid       = "ListRunEvidence"
+    actions   = ["s3:ListBucket"]
+    resources = [aws_s3_bucket.evidence.arn]
+
+    condition {
+      test     = "StringLike"
+      variable = "s3:prefix"
+      values   = ["receipts/*", "outcomes/*", "item-success/*"]
+    }
+  }
+
+  statement {
+    sid       = "RequeueReceiptNotifications"
+    actions   = ["sqs:SendMessage"]
+    resources = [aws_sqs_queue.processing.arn]
+  }
+
+  # PutMetricData does not support resource-level ARNs; constrain writes to this namespace.
+  statement {
+    sid       = "PublishReconciliationMetric"
+    actions   = ["cloudwatch:PutMetricData"]
+    resources = ["*"]
+
+    condition {
+      test     = "StringEquals"
+      variable = "cloudwatch:namespace"
+      values   = ["ResearchEngine/SEC"]
+    }
+  }
+}
+
+resource "aws_iam_role_policy" "reconciliation" {
+  name   = "sec-receipt-reconciliation"
+  role   = aws_iam_role.reconciliation.id
+  policy = data.aws_iam_policy_document.reconciliation.json
 }
