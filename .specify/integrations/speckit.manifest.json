@@ -1,6 +1,6 @@
 {
   "integration": "speckit",
-  "version": "1.2.3",
+  "version": "1.5.1",
   "installed_at": "2026-11-23T21:26:24.000482+00:00",
   "files": {
     ".specify/scripts/python/check_prerequisites.py": "367e0e7cf8d384167aa60d2a99ba8d40ef9ca1e49b8a35f3ec44c9c759416600",
@@ -20,6 +20,8 @@
     ".specify/templates/plan-template.md": "7e637502d41eccf0ca672496636365691fdca62ef37b27ec07fcb412dbfa90d4",
     ".specify/templates/spec-template.md": "3945437fc35cd30a5b2bf7beea680337c3516826d3efa5a6b92c4a7eca1ba28e",
     ".specify/templates/tasks-template.md": "fc29a233f6f5a27ca31f1aa46b596af6500c627441c6e62b2bc4a1d721525842",
-    ".specify/.gitignore": "0a61c5378b0bb2e0f85babff99c8b166f2170a2c12378cd17d929aa19296ec88"
+    ".specify/.gitignore": "0a61c5378b0bb2e0f85babff99c8b166f2170a2c12378cd17d929aa19296ec88",
+    ".specify/scripts/python/markdown_sections.py": "b41b20010768e571ac007ecf6674be1df03f859a01e115ef8860dcf6932a4703",
+    ".specify/scripts/powershell/markdown_sections.py": "b41b20010768e571ac007ecf6674be1df03f859a01e115ef8860dcf6932a4703"
   }
 }

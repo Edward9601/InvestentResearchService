@@ -76,10 +76,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         paths = get_feature_paths(script_file=Path(__file__))
     except SystemExit as exc:
-        if exc.code == 0:
-            return 0
-        print("ERROR: Failed to resolve feature paths", file=sys.stderr)
-        return int(exc.code) if isinstance(exc.code, int) else 1
+        if exc.code != 0:
+            print("ERROR: Failed to resolve feature paths", file=sys.stderr)
+        raise
 
     paths.feature_dir.mkdir(parents=True, exist_ok=True)
 

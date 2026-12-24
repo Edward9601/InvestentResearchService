@@ -7,8 +7,12 @@ import os
 import re
 import subprocess
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+
+_SPECIFY_DIR = ".specify"
+_FEATURE_FILE = "feature.json"
 
 
 def _trim_trailing_separators(value: Path) -> str:
@@ -21,7 +25,7 @@ def _trim_trailing_separators(value: Path) -> str:
 def find_specify_root(start_dir: Path | None = None) -> Path | None:
     current = (start_dir or Path.cwd()).resolve()
     while True:
-        if (current / ".specify").is_dir():
+        if (current / _SPECIFY_DIR).is_dir():
             return current
         parent = current.parent
         if parent == current:
@@ -41,14 +45,14 @@ def resolve_specify_init_dir() -> Path:
             f"ERROR: SPECIFY_INIT_DIR does not point to an existing directory: {raw}",
             file=sys.stderr,
         )
-        raise SystemExit(1)
+        raise SystemExit(1) from None
     if not init_root.is_dir():
         print(
             f"ERROR: SPECIFY_INIT_DIR does not point to an existing directory: {raw}",
             file=sys.stderr,
         )
         raise SystemExit(1)
-    if not (init_root / ".specify").is_dir():
+    if not (init_root / _SPECIFY_DIR).is_dir():
         print(
             "ERROR: SPECIFY_INIT_DIR is not a Spec Kit project "
             f"(no .specify/ directory): {init_root}",
@@ -81,7 +85,7 @@ def get_current_branch() -> str:
 
 
 def read_feature_json_feature_directory(repo_root: Path) -> str:
-    feature_json = repo_root / ".specify" / "feature.json"
+    feature_json = repo_root / _SPECIFY_DIR / _FEATURE_FILE
     if not feature_json.is_file():
         return ""
     try:
@@ -113,9 +117,9 @@ def persist_feature_json(repo_root: Path, feature_dir_value: str) -> None:
     if current == value:
         return
 
-    specify_dir = repo_root / ".specify"
+    specify_dir = repo_root / _SPECIFY_DIR
     specify_dir.mkdir(parents=True, exist_ok=True)
-    (specify_dir / "feature.json").write_bytes(
+    (specify_dir / _FEATURE_FILE).write_bytes(
         _json_dump({"feature_directory": value}).encode("utf-8")
     )
 
@@ -134,9 +138,7 @@ class FeaturePaths:
     contracts_dir: Path
 
 
-def get_feature_paths(
-    *, no_persist: bool = False, script_file: Path | None = None
-) -> FeaturePaths:
+def get_feature_paths(*, no_persist: bool = False, script_file: Path | None = None) -> FeaturePaths:
     repo_root = get_repo_root(script_file)
     current_branch = get_current_branch()
 
@@ -153,7 +155,7 @@ def get_feature_paths(
             feature_dir = repo_root / feature_dir
         if not no_persist:
             persist_feature_json(repo_root, feature_dir_raw)
-    elif (repo_root / ".specify" / "feature.json").is_file():
+    elif (repo_root / _SPECIFY_DIR / _FEATURE_FILE).is_file():
         stored = read_feature_json_feature_directory(repo_root)
         if not stored:
             print(
@@ -194,10 +196,7 @@ _SAFE_COMPONENT_PATTERN = re.compile(r"[a-z0-9-]+")
 
 
 def _is_safe_component(value: object) -> bool:
-    return (
-        isinstance(value, str)
-        and _SAFE_COMPONENT_PATTERN.fullmatch(value) is not None
-    )
+    return isinstance(value, str) and _SAFE_COMPONENT_PATTERN.fullmatch(value) is not None
 
 
 def _normalize_priority(value: object) -> int:
@@ -238,9 +237,7 @@ def _sorted_preset_ids(presets_dir: Path) -> list[str]:
             pass
     try:
         return sorted(
-            p.name
-            for p in presets_dir.iterdir()
-            if p.is_dir() and _is_safe_component(p.name)
+            p.name for p in presets_dir.iterdir() if p.is_dir() and _is_safe_component(p.name)
         )
     except OSError:
         return []
@@ -268,13 +265,10 @@ def _sorted_extension_ids(extensions_dir: Path) -> list[str]:
         raw_extensions = data.get("extensions", {})
         if not isinstance(raw_extensions, dict):
             raise TemplateResolutionError(
-                f"Invalid extension registry {registry}: "
-                "'extensions' must be a mapping"
+                f"Invalid extension registry {registry}: 'extensions' must be a mapping"
             )
         extensions = raw_extensions
-        registered_ids = {
-            ext_id for ext_id in extensions if isinstance(ext_id, str)
-        }
+        registered_ids = {ext_id for ext_id in extensions if isinstance(ext_id, str)}
 
     ranked: list[tuple[int, str]] = []
     for ext_id, metadata in extensions.items():
@@ -289,20 +283,14 @@ def _sorted_extension_ids(extensions_dir: Path) -> list[str]:
         ranked.extend(
             (10, path.name)
             for path in extensions_dir.iterdir()
-            if (
-                path.is_dir()
-                and _is_safe_component(path.name)
-                and path.name not in registered_ids
-            )
+            if (path.is_dir() and _is_safe_component(path.name) and path.name not in registered_ids)
         )
     except OSError:
         pass
     return [ext_id for _, ext_id in sorted(ranked)]
 
 
-def _conventional_template(
-    base_dir: Path, template_name: str
-) -> Path | None:
+def _conventional_template(base_dir: Path, template_name: str) -> Path | None:
     for candidate in (
         base_dir / "templates" / f"{template_name}.md",
         base_dir / f"{template_name}.md",
@@ -324,22 +312,20 @@ def resolve_template(template_name: str, repo_root: Path) -> Path | None:
     if not _is_safe_component(template_name):
         return None
 
-    base = repo_root / ".specify" / "templates"
+    base = repo_root / _SPECIFY_DIR / "templates"
 
     override = base / "overrides" / f"{template_name}.md"
     if override.is_file():
         return override
 
-    presets_dir = repo_root / ".specify" / "presets"
+    presets_dir = repo_root / _SPECIFY_DIR / "presets"
     if presets_dir.is_dir():
         for preset_id in _sorted_preset_ids(presets_dir):
-            candidate = _conventional_template(
-                presets_dir / preset_id, template_name
-            )
+            candidate = _conventional_template(presets_dir / preset_id, template_name)
             if candidate is not None:
                 return candidate
 
-    ext_dir = repo_root / ".specify" / "extensions"
+    ext_dir = repo_root / _SPECIFY_DIR / "extensions"
     if ext_dir.is_dir():
         for extension_id in _sorted_extension_ids(ext_dir):
             ext = ext_dir / extension_id
@@ -429,8 +415,6 @@ class _DelegatedYAML:
     exponential blow-up on the round trip.
     """
 
-    YAMLError = _DelegatedYAMLError
-
     def __init__(self, python_exe: str) -> None:
         self._python_exe = python_exe
 
@@ -454,7 +438,8 @@ class _DelegatedYAML:
                     "        try:\n"
                     "            if isinstance(obj, dict):\n"
                     "                return {\n"
-                    "                    (k if isinstance(k, (str, int, float, bool)) or k is None else str(k)): _stringify_keys(v, stack)\n"
+                    "                    (k if isinstance(k, (str, int, float, bool)) or "
+                    "k is None else str(k)): _stringify_keys(v, stack)\n"
                     "                    for k, v in obj.items()\n"
                     "                }\n"
                     "            return [_stringify_keys(v, stack) for v in obj]\n"
@@ -494,7 +479,8 @@ class _DelegatedYAML:
                     "except yaml.YAMLError as exc:\n"
                     "    print(str(exc), file=sys.stderr)\n"
                     "    sys.exit(1)\n"
-                    "json.dump(_stringify_keys(_only_templates(data)), sys.stdout, default=_default)",
+                    "json.dump(_stringify_keys(_only_templates(data)), "
+                    "sys.stdout, default=_default)",
                 ],
                 input=text,
                 capture_output=True,
@@ -508,8 +494,7 @@ class _DelegatedYAML:
             ) from exc
         if proc.returncode != 0:
             raise _DelegatedYAMLError(
-                proc.stderr.strip()
-                or "SPECKIT_PYTHON_EXECUTABLE could not parse the manifest"
+                proc.stderr.strip() or "SPECKIT_PYTHON_EXECUTABLE could not parse the manifest"
             )
         try:
             return json.loads(proc.stdout, object_hook=_delegated_yaml_object_hook)
@@ -519,13 +504,13 @@ class _DelegatedYAML:
             ) from exc
 
 
-def _import_yaml() -> object | None:
+def _import_yaml() -> tuple[Callable[[str], object], type[Exception]] | None:
     """Import PyYAML, delegating to SPECKIT_PYTHON_EXECUTABLE (or the
     deprecated SPECKIT_PYTHON alias) if this interpreter lacks it."""
     try:
         import yaml
 
-        return yaml
+        return yaml.safe_load, yaml.YAMLError
     except ImportError:
         pass
 
@@ -548,7 +533,7 @@ def _import_yaml() -> object | None:
         return None
     if probe.returncode != 0:
         return None
-    return _DelegatedYAML(python_override)
+    return _DelegatedYAML(python_override).safe_load, _DelegatedYAMLError
 
 
 def _manifest_template_entries(manifest: object) -> list[tuple[str, str, str, str]]:
@@ -578,12 +563,13 @@ def _preset_template_layer(preset_dir: Path, template_name: str) -> tuple[Path, 
     if not manifest_path.is_file():
         return (conventional, "replace") if conventional is not None else None
 
-    yaml = _import_yaml()
-    if yaml is None:
+    loader = _import_yaml()
+    if loader is None:
         raise TemplateResolutionError("PyYAML is required to resolve preset template composition")
+    load_yaml, yaml_error = loader
 
     try:
-        manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+        manifest = load_yaml(manifest_path.read_text(encoding="utf-8"))
         for entry_type, name, file_value, strategy in _manifest_template_entries(manifest):
             if name != template_name or entry_type != "template":
                 continue
@@ -594,7 +580,7 @@ def _preset_template_layer(preset_dir: Path, template_name: str) -> tuple[Path, 
             if not candidate.is_file():
                 return None
             return candidate, strategy
-    except (OSError, UnicodeError, ValueError, yaml.YAMLError) as exc:
+    except (OSError, ValueError, yaml_error) as exc:
         raise TemplateResolutionError(
             f"Failed to parse preset manifest {manifest_path}: {exc}"
         ) from exc
@@ -632,12 +618,12 @@ def resolve_template_content(template_name: str, repo_root: Path) -> str | None:
     if not _is_safe_component(template_name):
         return None
 
-    override = repo_root / ".specify" / "templates" / "overrides" / f"{template_name}.md"
+    override = repo_root / _SPECIFY_DIR / "templates" / "overrides" / f"{template_name}.md"
     if override.is_file():
         return _compose_template_layers(template_name, [(override, "replace")])
 
     layers: list[tuple[Path, str]] = []
-    presets_dir = repo_root / ".specify" / "presets"
+    presets_dir = repo_root / _SPECIFY_DIR / "presets"
     for preset_id in _sorted_preset_ids(presets_dir):
         layer = _preset_template_layer(presets_dir / preset_id, template_name)
         if layer is not None:
@@ -645,7 +631,7 @@ def resolve_template_content(template_name: str, repo_root: Path) -> str | None:
             if layer[1] == "replace":
                 return _compose_template_layers(template_name, layers)
 
-    extensions_dir = repo_root / ".specify" / "extensions"
+    extensions_dir = repo_root / _SPECIFY_DIR / "extensions"
     for extension_id in _sorted_extension_ids(extensions_dir):
         extension_dir = extensions_dir / extension_id
         candidate = _conventional_template(extension_dir, template_name)
@@ -653,7 +639,7 @@ def resolve_template_content(template_name: str, repo_root: Path) -> str | None:
             layers.append((candidate, "replace"))
             return _compose_template_layers(template_name, layers)
 
-    core = repo_root / ".specify" / "templates" / f"{template_name}.md"
+    core = repo_root / _SPECIFY_DIR / "templates" / f"{template_name}.md"
     if core.is_file():
         layers.append((core, "replace"))
         return _compose_template_layers(template_name, layers)
@@ -667,7 +653,7 @@ def resolve_template_content(template_name: str, repo_root: Path) -> str | None:
 
 
 def get_invoke_separator(repo_root: Path) -> str:
-    integration_json = repo_root / ".specify" / "integration.json"
+    integration_json = repo_root / _SPECIFY_DIR / "integration.json"
     if not integration_json.is_file():
         return "."
     # Split the parse out of the lookup and guard the top-level shape, matching

@@ -137,7 +137,7 @@ def _print_results(
 
 def main(argv: list[str] | None = None) -> int:
     json_mode = False
-    for arg in list(argv if argv is not None else sys.argv[1:]):
+    for arg in argv if argv is not None else sys.argv[1:]:
         if arg == "--json":
             json_mode = True
         elif arg in {"--help", "-h"}:
@@ -150,10 +150,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         paths = get_feature_paths(script_file=Path(__file__))
     except SystemExit as exc:
-        if exc.code == 0:
-            return 0
-        print("ERROR: Failed to resolve feature paths", file=sys.stderr)
-        return int(exc.code) if isinstance(exc.code, int) else 1
+        if exc.code != 0:
+            print("ERROR: Failed to resolve feature paths", file=sys.stderr)
+        raise
 
     if not paths.impl_plan.is_file():
         print(f"ERROR: plan.md not found in {paths.feature_dir}", file=sys.stderr)

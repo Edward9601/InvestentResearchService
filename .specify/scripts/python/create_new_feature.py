@@ -43,17 +43,13 @@ _STOP_WORDS = frozenset(
 
 _MAX_BRANCH_LENGTH = 244
 _MAX_FEATURE_NUMBER = 2**63 - 1
-_ASCII_LOWER = str.maketrans(
-    "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz"
-)
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 
 
 def _int64_from_digits(value: str) -> int | None:
     normalized = value.lstrip("0") or "0"
     maximum = str(_MAX_FEATURE_NUMBER)
-    if len(normalized) > len(maximum) or (
-        len(normalized) == len(maximum) and normalized > maximum
-    ):
+    if len(normalized) > len(maximum) or (len(normalized) == len(maximum) and normalized > maximum):
         return None
     return int(normalized, 10)
 
@@ -192,13 +188,15 @@ def _generate_branch_name(description: str) -> str:
     for word in clean.split():
         if word in _STOP_WORDS:
             continue
-        if len(word) >= 3 or not word.isascii():
-            meaningful.append(word)
         # Keep short words that appear as an uppercase acronym in the original,
         # mirroring the bash twin's case-sensitive `grep -qw` check.
-        elif re.search(
-            rf"(?<![0-9A-Za-z_]){re.escape(word.upper())}(?![0-9A-Za-z_])",
-            description,
+        if (
+            len(word) >= 3
+            or not word.isascii()
+            or re.search(
+                rf"(?<![0-9A-Za-z_]){re.escape(word.upper())}(?![0-9A-Za-z_])",
+                description,
+            )
         ):
             meaningful.append(word)
 
@@ -219,10 +217,9 @@ def _get_highest_from_specs(specs_dir: Path) -> int:
             continue
         name = entry.name
         # Match sequential prefixes (>=3 digits), but skip timestamp dirs.
-        if re.match(r"^[0-9]{3,}-", name) and not re.match(
-            r"^[0-9]{8}-[0-9]{6}-", name
-        ):
-            number = _int64_from_digits(re.match(r"^[0-9]+", name).group())
+        prefix = re.match(r"^(\d{3,})-", name, re.ASCII)
+        if prefix and not re.match(r"^\d{8}-\d{6}-", name, re.ASCII):
+            number = _int64_from_digits(prefix[1])
             if number is not None:
                 highest = max(highest, number)
     return highest
@@ -235,9 +232,11 @@ def _fit_branch_name(feature_num: str, branch_suffix: str) -> str:
         return branch_name
 
     max_suffix_length = _MAX_BRANCH_LENGTH - (len(feature_num) + 1)
-    truncated_suffix = branch_suffix.encode("utf-8")[:max_suffix_length].decode(
-        "utf-8", errors="ignore"
-    ).rstrip("-")
+    truncated_suffix = (
+        branch_suffix.encode("utf-8")[:max_suffix_length]
+        .decode("utf-8", errors="ignore")
+        .rstrip("-")
+    )
     return f"{feature_num}-{truncated_suffix}"
 
 
@@ -269,7 +268,7 @@ def _has_spec_prefix_conflict(
 
 def _parse_branch_number(value: str) -> int | None:
     # Match the shell variant's unsigned decimal syntax before parsing.
-    if not re.fullmatch(r"[0-9]+", value):
+    if not re.fullmatch(r"\d+", value, re.ASCII):
         print(f"Error: --number must be an unsigned integer, got '{value}'", file=sys.stderr)
         return None
     number = _int64_from_digits(value)
