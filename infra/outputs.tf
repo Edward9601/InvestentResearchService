@@ -14,6 +14,10 @@ output "processing_lambda_name" {
   value = aws_lambda_function.processing.function_name
 }
 
+output "facts_api_endpoint" {
+  value = "${aws_apigatewayv2_api.facts.api_endpoint}/${aws_apigatewayv2_stage.facts.name}"
+}
+
 output "processing_queue_url" {
   value = aws_sqs_queue.processing.id
 }
@@ -41,3 +45,4 @@ output "evidence_role_arn" {
 output "reconciliation_role_arn" {
   value = aws_iam_role.reconciliation.arn
 }
+

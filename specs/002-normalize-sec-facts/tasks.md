@@ -39,17 +39,17 @@ description: "Implementation tasks for normalizing archived SEC facts"
 
 ### Tests for User Story 1
 
-- [ ] T005 [P] [US1] Add unit tests for exclusive next-midnight `America/New_York` cutoffs, UTC/DST boundaries, proof eligibility before version selection, restatement precedence, same-day unresolved ordering, exact decimal output, and post-resolution inclusive period filtering in `tests/unit/test_facts.py`.
-- [ ] T006 [P] [US1] Add API contract unit tests for accepted query parameters, defaulted `as_of`, cursor binding, authorization-context validation, safe error envelopes, and `400`/`404`/`503`/`500` distinctions in `tests/unit/test_facts_api.py`.
+- [X] T005 [P] [US1] Add unit tests for exclusive next-midnight `America/New_York` cutoffs, UTC/DST boundaries, proof eligibility before version selection, restatement precedence, same-day unresolved ordering, exact decimal output, and post-resolution inclusive period filtering in `tests/unit/test_facts.py`.
+- [X] T006 [P] [US1] Add API contract unit tests for accepted query parameters, defaulted `as_of`, cursor binding, authorization-context validation, safe error envelopes, and `400`/`404`/`503`/`500` distinctions in `tests/unit/test_facts_api.py`.
 
 ### Implementation for User Story 1
 
-- [ ] T007 [P] [US1] Implement the PostgreSQL read adapter with one consistent read-only snapshot, eligible-proof filtering before conflict/version resolution, deterministic lineage selection, canonical ordering, and bound pagination in `src/research_engine/normalization/postgres_fact_reader.py`.
-- [ ] T008 [P] [US1] Implement domain resolution for reported fact versions, contradictory disclosure evidence, unresolved version ordering, exact amounts, and post-resolution period filtering in `src/research_engine/normalization/facts.py`.
-- [ ] T009 [US1] Implement request parsing, New York date defaulting, page cursor validation/binding, response models, and safe application errors in `src/research_engine/api/facts_api.py`.
-- [ ] T010 [US1] Add the thin API Gateway handler that checks only trusted authorizer context for the approved issuer, exact client ID, `token_use=access`, and `facts/read`, then calls the lookup service in `src/research_engine/handlers/facts_lookup.py`.
-- [ ] T011 [US1] Configure the internet-reachable API Gateway HTTP API route, Cognito JWT authorizer, `facts/read` scope, throttling, route/stage-scoped Lambda invoke permission, and reader Lambda wiring in `infra/api.tf`, `infra/lambda.tf`, `infra/iam.tf`, and `infra/variables.tf`.
-- [ ] T012 [US1] Add disposable PostgreSQL integration tests for returned fact/disclosure lineage, authenticated read-only access, pagination, conflicts, and `404` versus read failures in `tests/integration/test_facts_lookup.py`.
+- [X] T007 [P] [US1] Implement the PostgreSQL read adapter with one consistent read-only snapshot, eligible-proof filtering before conflict/version resolution, deterministic lineage selection, canonical ordering, and bound pagination in `src/research_engine/normalization/postgres_fact_reader.py`.
+- [X] T008 [P] [US1] Implement domain resolution for reported fact versions, contradictory disclosure evidence, unresolved version ordering, exact amounts, and post-resolution period filtering in `src/research_engine/normalization/facts.py`.
+- [X] T009 [US1] Implement request parsing, New York date defaulting, page cursor validation/binding, response models, and safe application errors in `src/research_engine/api/facts_api.py`.
+- [X] T010 [US1] Add the thin API Gateway handler that checks only trusted authorizer context for the approved issuer, exact client ID, `token_use=access`, and `facts/read`, then calls the lookup service in `src/research_engine/handlers/facts_lookup.py`.
+- [X] T011 [US1] Configure the internet-reachable API Gateway HTTP API route, Cognito JWT authorizer, `facts/read` scope, throttling, route/stage-scoped Lambda invoke permission, and reader Lambda wiring in `infra/api.tf`, `infra/lambda.tf`, `infra/iam.tf`, and `infra/variables.tf`.
+- [X] T012 [US1] Add disposable PostgreSQL integration tests for returned fact/disclosure lineage, authenticated read-only access, pagination, conflicts, and `404` versus read failures in `tests/integration/test_facts_lookup.py`.
 
 **Checkpoint**: The read-only lookup returns only eligible facts and preserves the contract's response, conflict, and error semantics.
 

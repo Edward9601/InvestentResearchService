@@ -55,3 +55,33 @@ variable "cost_budget_usd" {
   type        = number
   default     = 10
 }
+
+variable "facts_database_runtime_host" {
+  description = "Transaction-pooled PostgreSQL hostname used by the facts reader."
+  type        = string
+}
+
+variable "facts_database_name" {
+  description = "PostgreSQL database name used by the facts reader."
+  type        = string
+}
+
+variable "facts_reader_username" {
+  description = "Database username for the read-only facts Lambda role."
+  type        = string
+}
+
+variable "facts_reader_credential_parameter_arn" {
+  description = "Exact SSM SecureString parameter ARN for the facts reader credential."
+  type        = string
+}
+
+variable "facts_user_pool_issuer" {
+  description = "Exact Cognito user-pool issuer URL accepted by the facts API."
+  type        = string
+}
+
+variable "facts_app_client_id" {
+  description = "Cognito app-client audience authorized to call the facts API."
+  type        = string
+}

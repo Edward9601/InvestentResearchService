@@ -18,6 +18,16 @@ data "aws_iam_policy_document" "processing_assume" {
   }
 }
 
+data "aws_iam_policy_document" "facts_reader_assume" {
+  statement {
+    actions = ["sts:AssumeRole"]
+    principals {
+      type        = "Service"
+      identifiers = ["lambda.amazonaws.com"]
+    }
+  }
+}
+
 data "aws_iam_policy_document" "evidence_assume" {
   statement {
     actions = ["sts:AssumeRole"]
@@ -40,6 +50,12 @@ resource "aws_iam_role" "processing" {
   tags               = merge(local.common_tags, { purpose = "sec-processing-runtime" })
 }
 
+resource "aws_iam_role" "facts_reader" {
+  name               = "${var.name_prefix}-${var.environment}-facts-reader"
+  assume_role_policy = data.aws_iam_policy_document.facts_reader_assume.json
+  tags               = merge(local.common_tags, { purpose = "sec-facts-reader-runtime" })
+}
+
 resource "aws_iam_role" "evidence" {
   name               = "${var.name_prefix}-${var.environment}-evidence"
   assume_role_policy = data.aws_iam_policy_document.evidence_assume.json
@@ -60,6 +76,44 @@ resource "aws_iam_role_policy_attachment" "fetch_basic" {
 resource "aws_iam_role_policy_attachment" "processing_basic" {
   role       = aws_iam_role.processing.name
   policy_arn = "arn:${local.partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+
+resource "aws_iam_role_policy_attachment" "facts_reader_basic" {
+  role       = aws_iam_role.facts_reader.name
+  policy_arn = "arn:${local.partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+
+data "aws_iam_policy_document" "facts_reader" {
+  statement {
+    sid       = "ReadExactFactsReaderCredential"
+    actions   = ["ssm:GetParameter"]
+    resources = [var.facts_reader_credential_parameter_arn]
+  }
+
+  # Constrain AWS-managed SSM key use to decryption through SSM for this exact parameter.
+  statement {
+    sid       = "DecryptFactsReaderCredential"
+    actions   = ["kms:Decrypt"]
+    resources = ["*"]
+
+    condition {
+      test     = "StringEquals"
+      variable = "kms:ViaService"
+      values   = ["ssm.${var.aws_region}.${data.aws_partition.current.dns_suffix}"]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "kms:EncryptionContext:PARAMETER_ARN"
+      values   = [var.facts_reader_credential_parameter_arn]
+    }
+  }
+}
+
+resource "aws_iam_role_policy" "facts_reader" {
+  name   = "sec-facts-reader-least-privilege"
+  role   = aws_iam_role.facts_reader.id
+  policy = data.aws_iam_policy_document.facts_reader.json
 }
 
 data "aws_iam_policy_document" "fetch" {
