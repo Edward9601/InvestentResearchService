@@ -224,7 +224,7 @@ runs on weekdays only, so it was removed. To confirm that a weekday run complete
 
 ## Cost and teardown
 
-Review the AWS monthly cost budget, S3 storage/tiering, Lambda/X-Ray, SQS, CloudWatch retention and Scheduler
+Review the AWS monthly cost budget, S3 storage/tiering, Lambda, SQS, CloudWatch retention and Scheduler
 charges. The default Terraform budget threshold is $10/month and sends notifications; it is not a spending cap.
 The `environment` cost-allocation tag must be active before interpreting the tag-filtered budget or Cost Explorer
 results. Newly activated tags and billing data can take time to appear, and activation does not retroactively

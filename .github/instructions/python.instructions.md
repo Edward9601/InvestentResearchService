@@ -24,8 +24,9 @@ applyTo: "src/**/*.py"
 - Read configuration only through `research_engine.core.config.get_settings()`; do not call `os.environ` elsewhere.
 - Inject AWS clients (constructor/function arguments) so code is testable; default to a module-level client
   for Lambda connection reuse.
-- Lambda handlers live in `handlers/`, stay thin, and delegate to service functions. Use AWS Lambda Powertools
-  (`Logger.inject_lambda_context`, `Tracer`, `Metrics`, batch processing with partial failures for SQS).
+- Lambda handlers live in `handlers/`, stay thin, and delegate to service functions. Use AWS Lambda
+  Powertools (`Logger.inject_lambda_context`, `Metrics`, batch processing with partial failures for
+  SQS); do not add tracing instrumentation.
 - Comment every non-trivial block with the reason (business rule, AWS behavior, edge case), not a restatement.
 - Public modules, classes, and functions have docstrings stating inputs, outputs, and raised errors.
 - Do not add a runtime dependency without justification (Lambda package size, cold start, licensing).

@@ -22,9 +22,8 @@ Full guide: [docs/aws-best-practices.md](../../docs/aws-best-practices.md).
 - Every SQS queue has a DLQ with a redrive policy and an alarm on DLQ depth. Queue visibility timeout ≥ 6×
   the consuming Lambda timeout.
 - Every Lambda sets explicit timeout, memory, reserved/maximum concurrency where needed, log retention,
-  architecture `arm64`, and X-Ray tracing.
-- Aurora: private subnets only, encryption at rest, automated backups/PITR, deletion protection in production,
-  credentials managed by Parameter Store with a tested rotation procedure.
+  architecture `arm64`, and `PassThrough` tracing. Use structured logs, metrics, and alarms instead
+  of active tracing.
 - Tag every resource with `project`, `environment`, `owner`, `cost-center` (use provider `default_tags`).
 - Remote state in S3 with locking; no secrets in `.tfvars` committed to git.
 - Run `terraform fmt -check`, `terraform validate`, and a static scanner (e.g. `checkov`/`tfsec`) before finishing.

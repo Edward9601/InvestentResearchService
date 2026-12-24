@@ -57,19 +57,9 @@ resource "aws_iam_role_policy_attachment" "fetch_basic" {
   policy_arn = "arn:${local.partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
 }
 
-resource "aws_iam_role_policy_attachment" "fetch_xray" {
-  role       = aws_iam_role.fetch.name
-  policy_arn = "arn:${local.partition}:iam::aws:policy/AWSXRayDaemonWriteAccess"
-}
-
 resource "aws_iam_role_policy_attachment" "processing_basic" {
   role       = aws_iam_role.processing.name
   policy_arn = "arn:${local.partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
-}
-
-resource "aws_iam_role_policy_attachment" "processing_xray" {
-  role       = aws_iam_role.processing.name
-  policy_arn = "arn:${local.partition}:iam::aws:policy/AWSXRayDaemonWriteAccess"
 }
 
 data "aws_iam_policy_document" "fetch" {

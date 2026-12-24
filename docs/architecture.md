@@ -94,7 +94,7 @@ EventBridge Scheduler -> Lambda: ingest-<provider> -> S3 raw object + receipt
 | Secrets | SSM Parameter Store `SecureString` | AWS-managed `aws/ssm` key; scoped access and tested rotation |
 | Config | Lambda env vars (non-secret), SSM `SecureString` (secret) | Terraform supplies exact resource references and limits; only the SEC contact-bearing User-Agent uses SSM |
 | Encryption | Service-managed and AWS-managed keys | SSE-S3, SSE-SQS and service defaults; no customer-managed KMS keys. Dedicated notification SNS topic is the documented no-KMS exception. |
-| Observability | CloudWatch Logs (JSON), Metrics (EMF), X-Ray, Alarms | Via AWS Lambda Powertools |
+| Observability | CloudWatch Logs (JSON), Metrics (EMF), Alarms | Via AWS Lambda Powertools |
 | API | API Gateway HTTP API + Lambda | Auth: IAM or Cognito JWT (open decision) |
 | LLM | OpenAI API (provisional) or Amazon Bedrock | Open decision; calls behind an interface |
 | IaC | Terraform | `infra/`, remote state in S3 |

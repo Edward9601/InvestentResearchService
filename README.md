@@ -45,6 +45,19 @@ Normalization, PostgreSQL, research and forecasting follow in later milestones.
 
 Details: [docs/architecture.md](docs/architecture.md).
 
+## Install runtime dependencies
+
+With the project's Python 3.13 environment active, run:
+
+```bash
+python -m pip install -r requirements.txt
+```
+
+[requirements.txt](requirements.txt) is a runtime-only export of [uv.lock](uv.lock).
+Test and migration tools are managed separately via the `dev` and `migrate` groups in
+[pyproject.toml](pyproject.toml). Lambda packaging still uses the
+[Linux ARM64 runtime lock](requirements-runtime-linux-arm64.lock).
+
 ## Documentation
 
 | Document | Purpose |

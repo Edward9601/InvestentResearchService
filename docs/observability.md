@@ -1,6 +1,11 @@
-# Observability: logging, metrics, tracing
+# Observability: logging, metrics, and alarms
 
 Uses [AWS Lambda Powertools for Python](https://docs.powertools.aws.dev/lambda/python/latest/).
+
+Use structured CloudWatch logs, metrics and alarms with safe correlation IDs. Do not add
+AWS X-Ray or other tracing instrumentation. All project-managed Lambda functions use
+`PassThrough` tracing and have no X-Ray trace-write permissions; use logs, metrics and alarms
+for diagnostics.
 
 ## Structured logging
 
@@ -15,10 +20,10 @@ logger.info(
 )
 ```
 
-The SEC fetch and processing Lambdas use native Lambda JSON logging (`INFO` application,
-`WARN` system). Lambda preserves standard Python logging `extra` fields in the JSON
-record. The table below describes the Powertools fields for handlers that use Powertools;
-the SEC handlers currently use standard Python logging.
+Repository Terraform declares native Lambda JSON logging (`INFO` application, `WARN` system)
+for SEC fetch and processing. Verify the effective format on the invoked versions during deployment;
+Text logs do not preserve standard Python logging `extra` fields. The table below describes the
+Powertools fields for handlers that use Powertools; the SEC handlers currently use standard Python logging.
 
 | Field | Source |
 |---|---|
@@ -27,7 +32,6 @@ the SEC handlers currently use standard Python logging.
 | `environment` | `APP_ENV` setting |
 | `function_name`, `function_request_id`, `cold_start` | `@logger.inject_lambda_context` on handlers |
 | `correlation_id` | `@logger.inject_lambda_context(correlation_id_path=...)` or `logger.set_correlation_id` |
-| `xray_trace_id` | Automatically when X-Ray tracing is active |
 
 ### Rules
 1. `message` is a stable `snake_case` event name (`ingestion_run_started`, `provider_rate_limited`), not a sentence.
@@ -62,7 +66,7 @@ the SEC handlers currently use standard Python logging.
 
 These events omit caller-supplied run IDs, queue message IDs, and object keys. A validation
 failure is a recorded outcome; a processing error still triggers the existing SQS retry behavior.
-To trace a healthy run, select both SEC Lambda log groups and filter on `run_log_id`, the
+To follow a healthy run, select both SEC Lambda log groups and filter on `run_log_id`, the
 lowercase SHA-256 of the UTF-8 run ID:
 
 ```text
@@ -89,13 +93,7 @@ The SEC collector does not emit a run heartbeat. A fully successful scheduled ru
 its immutable `scheduled-run-success/<run-id>.json` marker; the former 26-hour stale-run alarm was
 removed because the weekday-only schedule made it fire every weekend.
 
-## Tracing
-Use Powertools `Tracer` (X-Ray) on handlers and outbound calls (providers, S3, DB, LLM).
-Annotate with safe `provider`, `dataset`, and `run_id` values for filtering. Apply the same
-allowlist and untrusted-value rules to traces. Disable automatic response and exception capture
-where it could record raw input or upstream error text.
-
 ## Alarms (minimum)
-DLQ depth > 0; Lambda error rate and throttles; failed or missing workflow outcomes; Aurora CPU/connections;
+DLQ depth > 0; Lambda error rate and throttles; failed or missing workflow outcomes; database connection failures and latency;
 LLM daily cost over budget; staleness alarms that match the workflow's schedule (the SEC collector
 currently has none; see above).

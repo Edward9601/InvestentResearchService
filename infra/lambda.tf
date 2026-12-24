@@ -30,7 +30,7 @@ resource "aws_lambda_function" "fetch" {
   }
 
   tracing_config {
-    mode = "Active"
+    mode = "PassThrough"
   }
 
   environment {
@@ -83,7 +83,7 @@ resource "aws_lambda_function" "processing" {
   }
 
   tracing_config {
-    mode = "Active"
+    mode = "PassThrough"
   }
 
   environment {
