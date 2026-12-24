@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 
@@ -168,3 +169,33 @@ def test_normalization_consumer_reports_partial_failures_and_is_alarmed() -> Non
     assert "visibility_timeout_seconds = 1100" in (root / "sqs.tf").read_text(encoding="utf-8")
     for alarm in ("normalization_dlq", "normalization_queue_age", "normalization_queue_depth"):
         assert f'resource "aws_cloudwatch_metric_alarm" "{alarm}"' in alarms
+
+
+def test_normalization_verifier_can_only_inspect_the_approved_dev_resources() -> None:
+    iam = (Path(__file__).parents[2] / "infra" / "iam.tf").read_text(encoding="utf-8")
+    policy = _policy_document(iam, "normalization_verifier")
+
+    # Exact allowlist prevents a read-only operator from acquiring archive, queue or secret access.
+
+    assert set(re.findall(r'"([a-z0-9]+:[A-Za-z]+)"', policy)) == {
+        "aws:RequestedRegion",
+        "cloudwatch:DescribeAlarms",
+        "cloudwatch:GetMetricStatistics",
+        "lambda:GetEventSourceMapping",
+        "lambda:GetFunctionConfiguration",
+        "logs:FilterLogEvents",
+        "s3:GetBucketNotification",
+        "sqs:GetQueueAttributes",
+    }
+    assert "resources = [aws_sqs_queue.normalization.arn, aws_sqs_queue.normalization_dlq.arn]" in (
+        policy
+    )
+    assert "resources = [aws_lambda_event_source_mapping.normalization.arn]" in policy
+    assert "resources = [aws_lambda_function.normalization.arn]" in policy
+    assert 'resources = ["${aws_cloudwatch_log_group.normalization.arn}:*"]' in policy
+    assert "resources = [aws_s3_bucket.evidence.arn]" in policy
+    assert policy.count('resources = ["*"]') == 1
+    assert (
+        "assume_role_policy = data.aws_iam_policy_document.evidence_assume.json"
+        in iam.split('resource "aws_iam_role" "normalization_verifier" {', 1)[1]
+    )

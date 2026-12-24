@@ -12,8 +12,11 @@ import pytest
 from botocore.exceptions import ClientError, EndpointConnectionError
 
 from research_engine.core.config import Settings
+from research_engine.core.logging import run_log_id
 from research_engine.handlers.sec_normalize import process_sqs_handler
 from research_engine.normalization.sec_normalization import (
+    MISSING_OUTCOME_KEY,
+    MISSING_OUTCOME_VERSION,
     NORMALIZER_REVISION,
     NormalizationOrigin,
     NormalizationOutcome,
@@ -844,3 +847,46 @@ def test_logs_exclude_secrets_contacts_raw_keys_payloads_and_exception_text(
         if record.getMessage() == "sec_normalization_completed":
             assert len(str(record.__dict__["work_log_id"])) == 64
             assert record.__dict__["company"] == "AMD"
+
+
+def test_missing_probe_acknowledges_and_records_only_a_stable_fingerprint(
+    s3: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    canary = "caller-secret-like-correlation"
+    writer = RecordingWriter()
+    archive = ReadOnlyS3(
+        s3,
+        {"outcomes/": ClientError({"Error": {"Code": "NoSuchVersion"}}, "GetObject")},
+    )
+    settings = Settings(_env_file=None, raw_bucket_name=BUCKET)
+    for replay_id in (canary, "different-correlation"):
+        body = replay_message_body(MISSING_OUTCOME_KEY, MISSING_OUTCOME_VERSION, replay_id)
+        result = process_sqs_handler(
+            {
+                "Records": [
+                    {
+                        "body": body,
+                        "messageId": "probe",
+                        "attributes": {"ApproximateReceiveCount": "1"},
+                    }
+                ]
+            },
+            None,
+            s3=archive,
+            writer=writer,
+            settings=settings,
+            clock=lambda: NOW,
+        )
+        assert result == {"batchItemFailures": []}
+
+    first, second = (batch.attempt for batch in writer.batches)
+    assert first.normalization_attempt_id == second.normalization_attempt_id
+    assert first.reference_fingerprint == second.reference_fingerprint
+    assert first.reference_fingerprint is not None
+    assert first.outcome_key is first.outcome_version_id is first.verified_receipt_id is None
+    assert not any(batch.facts or batch.disclosures for batch in writer.batches)
+    rejected = [event for event in caplog.records if event.msg == "sec_normalization_rejected"]
+    assert [event.__dict__["reason"] for event in rejected] == ["evidence_missing"] * 2
+    assert rejected[0].__dict__["replay_log_id"] == run_log_id(canary)
+    assert rejected[0].__dict__["receive_count"] == 1
+    assert canary not in repr(rejected[0].__dict__)

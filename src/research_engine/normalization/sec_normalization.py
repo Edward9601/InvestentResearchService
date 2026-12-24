@@ -22,7 +22,7 @@ from urllib.parse import unquote_plus
 
 from botocore.exceptions import BotoCoreError, ClientError  # type: ignore[import-untyped]
 
-from research_engine.core.logging import get_logger, safe_error_context
+from research_engine.core.logging import get_logger, run_log_id, safe_error_context
 from research_engine.ingestion.archive import ArchiveError, BodyStream, S3Store, verify_raw_version
 from research_engine.ingestion.sec_ingestion import COMPANY_CIKS, Company, Dataset, parse_item_id
 from research_engine.normalization.fact_store import FactWriter
@@ -32,6 +32,9 @@ logger = get_logger(__name__)
 # Bump when parsing rules change so reprocessing under new rules gets its own attempt identity.
 NORMALIZER_REVISION = "sec-normalizer-1"
 REPLAY_SCHEMA_VERSION = 1
+# Reserve this exact versioned reference for the dev check; it must never admit evidence.
+MISSING_OUTCOME_KEY = "outcomes/normalization-live-check/amd-companyfacts/missing-evidence.json"
+MISSING_OUTCOME_VERSION = "null"
 PROVIDER = "sec_edgar"
 COMPANYFACTS_FILED_FIELD = "companyfacts.facts.filed"
 SUBMISSIONS_FILING_DATE_FIELD = "submissions.filings.recent.filingDate"
@@ -691,6 +694,9 @@ def _prepare(
     outcome_version = cast(str, work.outcome_version_id)
 
     outcome_body, _ = _read_object(s3, bucket_name, outcome_key, outcome_version)
+    if _is_missing_probe(work):
+        # An unexpected object at the reserved reference is a failed check, even if well-formed.
+        raise _Rejected("invalid_reference")
     outcome = _json_object(outcome_body, "invalid_reference")
     # Failed Spec 001 outcomes are definitive source failures; they never become facts.
     if outcome.get("status") != "success":
@@ -792,6 +798,13 @@ def _prepare(
     return _Prepared(receipt=verified, parsed=parsed)
 
 
+def _is_missing_probe(work: WorkReference) -> bool:
+    return (work.outcome_key, work.outcome_version_id) == (
+        MISSING_OUTCOME_KEY,
+        MISSING_OUTCOME_VERSION,
+    )
+
+
 def _attempt_id(work: WorkReference) -> str:
     if work.outcome_key is not None and work.outcome_version_id is not None:
         return _digest(
@@ -825,7 +838,9 @@ def _attempt(
     )
 
 
-def _log_outcome(outcome: NormalizationOutcome, receive_count: int | None) -> None:
+def _log_outcome(
+    outcome: NormalizationOutcome, receive_count: int | None, replay_id: str | None
+) -> None:
     context: dict[str, object] = {
         "work_log_id": outcome.work_log_id,
         "origin": outcome.origin.value,
@@ -835,9 +850,12 @@ def _log_outcome(outcome: NormalizationOutcome, receive_count: int | None) -> No
         context["company"] = outcome.company
     if outcome.dataset is not None:
         context["dataset"] = outcome.dataset
+    if receive_count is not None:
+        context["receive_count"] = receive_count
+    # Hash the caller-controlled identifier before logging, even when it looks like a UUID.
+    if replay_id is not None and replay_id.isascii():
+        context["replay_log_id"] = run_log_id(replay_id)
     if outcome.code is ResultCode.RETRYABLE_FAILURE:
-        if receive_count is not None:
-            context["receive_count"] = receive_count
         logger.error(
             "sec_normalization_retryable_failure",
             extra=safe_error_context(outcome.reason or "processing_failed", **context),
@@ -903,7 +921,7 @@ def normalize_work(
     param: bucket_name: The approved evidence bucket name.
     param: writer: Atomic per-receipt persistence for facts, disclosures and the attempt.
     param: clock: Source of the aware UTC recording time (operational metadata only).
-    param: receive_count: SQS receive count, included in retry diagnostics only.
+    param: receive_count: SQS receive count, included in outcome diagnostics.
     return: A completed, withheld, rejected or retryable outcome. Unexpected exceptions are
         not caught here so the caller fails the message instead of pretending success.
     """
@@ -916,7 +934,7 @@ def normalize_work(
     key_parts, company, dataset = _work_identity(work)
 
     def finish(outcome: NormalizationOutcome) -> NormalizationOutcome:
-        _log_outcome(outcome, receive_count)
+        _log_outcome(outcome, receive_count, work.replay_correlation_id)
         return outcome
 
     def elapsed_ms() -> int:
@@ -940,7 +958,7 @@ def normalize_work(
         # recorded by fingerprint so untrusted text never reaches the database.
         recordable = (
             work
-            if key_parts is not None
+            if key_parts is not None and not _is_missing_probe(work)
             else replace(work, outcome_key=None, outcome_version_id=None)
         )
         # Durable rejection is operational evidence, never a fact; if it cannot be recorded

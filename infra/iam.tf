@@ -507,3 +507,65 @@ resource "aws_iam_role_policy" "normalization_replay" {
   role   = aws_iam_role.normalization_replay.id
   policy = data.aws_iam_policy_document.normalization_replay.json
 }
+
+resource "aws_iam_role" "normalization_verifier" {
+  name               = "${var.name_prefix}-${var.environment}-normalization-verifier"
+  assume_role_policy = data.aws_iam_policy_document.evidence_assume.json
+  tags               = merge(local.common_tags, { purpose = "normalization-read-only-verifier" })
+}
+
+data "aws_iam_policy_document" "normalization_verifier" {
+  statement {
+    actions   = ["sqs:GetQueueAttributes"]
+    resources = [aws_sqs_queue.normalization.arn, aws_sqs_queue.normalization_dlq.arn]
+  }
+
+  statement {
+    actions   = ["lambda:GetEventSourceMapping"]
+    resources = [aws_lambda_event_source_mapping.normalization.arn]
+  }
+
+  statement {
+    actions   = ["lambda:GetFunctionConfiguration"]
+    resources = [aws_lambda_function.normalization.arn]
+  }
+
+  statement {
+    actions = ["cloudwatch:DescribeAlarms"]
+    resources = [
+      aws_cloudwatch_metric_alarm.normalization_dlq.arn,
+      aws_cloudwatch_metric_alarm.normalization_queue_age.arn,
+      aws_cloudwatch_metric_alarm.normalization_queue_depth.arn,
+      aws_cloudwatch_metric_alarm.normalization_errors.arn,
+      aws_cloudwatch_metric_alarm.normalization_throttles.arn,
+    ]
+  }
+
+  # GetMetricStatistics has no resource-level authorization. Limit reads to this region.
+  statement {
+    actions   = ["cloudwatch:GetMetricStatistics"]
+    resources = ["*"]
+
+    condition {
+      test     = "StringEquals"
+      variable = "aws:RequestedRegion"
+      values   = [var.aws_region]
+    }
+  }
+
+  statement {
+    actions   = ["s3:GetBucketNotification"]
+    resources = [aws_s3_bucket.evidence.arn]
+  }
+
+  statement {
+    actions   = ["logs:FilterLogEvents"]
+    resources = ["${aws_cloudwatch_log_group.normalization.arn}:*"]
+  }
+}
+
+resource "aws_iam_role_policy" "normalization_verifier" {
+  name   = "sec-normalization-read-only-verifier"
+  role   = aws_iam_role.normalization_verifier.id
+  policy = data.aws_iam_policy_document.normalization_verifier.json
+}

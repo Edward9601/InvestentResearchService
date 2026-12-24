@@ -57,3 +57,11 @@ output "evidence_role_arn" {
 output "reconciliation_role_arn" {
   value = aws_iam_role.reconciliation.arn
 }
+
+output "normalization_verifier_role_arn" {
+  value = aws_iam_role.normalization_verifier.arn
+}
+
+output "normalization_event_source_mapping_id" {
+  value = aws_lambda_event_source_mapping.normalization.uuid
+}

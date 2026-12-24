@@ -23,10 +23,14 @@ class ArchiveError(RuntimeError):
     """Raised for lost, mismatched, or uncertain archive writes."""
 
 
-class S3Store(Protocol):
-    """S3 operations needed for immutable evidence."""
+class S3ObjectReader(Protocol):
+    """Read an immutable archive object, optionally pinned to a version."""
 
     def get_object(self, **kwargs: object) -> Mapping[str, object]: ...
+
+
+class S3Store(S3ObjectReader, Protocol):
+    """S3 operations needed for writing and verifying immutable evidence."""
 
     def put_object(self, **kwargs: object) -> Mapping[str, object]: ...
 
@@ -188,7 +192,7 @@ def create_receipt(
 
 
 def verify_raw_version(
-    s3: S3Store,
+    s3: S3ObjectReader,
     *,
     bucket_name: str,
     key: str,

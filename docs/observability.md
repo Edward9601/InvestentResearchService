@@ -90,8 +90,8 @@ is a hash of the stable work reference, and `reason` is a fixed enum, not an exc
 
 | Events | Safe fields |
 |---|---|
-| `sec_normalization_completed`, `sec_normalization_withheld`, `sec_normalization_rejected` | `work_log_id`, validated `company`, `dataset`, `origin` (`live`/`replay`), `reason`, committed/withheld counts, `duration_ms` |
-| `sec_normalization_retryable_failure` | `work_log_id` if available, `reason`, SQS `receive_count` and `duration_ms` |
+| `sec_normalization_completed`, `sec_normalization_withheld`, `sec_normalization_rejected` | `work_log_id`, validated `company`, `dataset`, `origin` (`live`/`replay`), `reason`, committed/withheld counts, SQS `receive_count`, hashed `replay_log_id` when supplied, `duration_ms` |
+| `sec_normalization_retryable_failure` | `work_log_id` and hashed `replay_log_id` if available, `reason`, SQS `receive_count` and `duration_ms` |
 | `sec_normalization_replay_submitted`, `sec_normalization_replay_failed` | generated replay correlation ID, enqueued/skipped/failed counts, `reason`, `duration_ms` |
 | `sec_facts_lookup_completed`, `sec_facts_lookup_denied`, `sec_facts_lookup_failed` | generated or Gateway `request_id`, validated `company` if available, outcome or `reason`, result/conflict counts on success, `duration_ms` |
 | `sec_facts_db_connect_retry` | `component` (`worker`/`reader`), attempt count, mapped reason, `duration_ms` |

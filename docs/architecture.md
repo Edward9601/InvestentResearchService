@@ -130,6 +130,11 @@ EventBridge Scheduler -> Lambda: ingest-<provider> -> S3 raw object + receipt
    both the evidenced public-availability and archival-knowledge cutoffs; the separate .NET backend
    forwards the Angular user's access token. See the [normalization plan](../specs/002-normalize-sec-facts/plan.md).
 
+The [approved dev live check](runbooks/sec-normalization.md#run-the-live-check) uses three scoped
+operator roles. The replay role queues a fixed missing-evidence probe and bounded archived
+references. The verifier reads deployed settings and correlated worker logs. The evidence role
+reads exact object versions for facts returned by the authenticated API.
+
 ### 3.3 Research and forecasting
 1. Deterministic analysis modules compute metrics from normalized data as of a specific `as_of` time.
 2. Research Lambdas call the LLM with versioned prompts and the computed metrics; output is validated against a
