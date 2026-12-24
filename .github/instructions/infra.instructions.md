@@ -24,6 +24,8 @@ Full guide: [docs/aws-best-practices.md](../../docs/aws-best-practices.md).
 - Every Lambda sets explicit timeout, memory, reserved/maximum concurrency where needed, log retention,
   architecture `arm64`, and `PassThrough` tracing. Use structured logs, metrics, and alarms instead
   of active tracing.
+- Neon: follow the [architecture's connection and recovery requirements](../../docs/architecture.md#neon-postgresql).
+  Do not provision Neon projects or roles in Terraform or place database credentials in state.
 - Tag every resource with `project`, `environment`, `owner`, `cost-center` (use provider `default_tags`).
 - Remote state in S3 with locking; no secrets in `.tfvars` committed to git.
 - Run `terraform fmt -check`, `terraform validate`, and a static scanner (e.g. `checkov`/`tfsec`) before finishing.

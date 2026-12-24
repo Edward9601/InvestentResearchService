@@ -27,7 +27,8 @@ to this repository. Treat items here as requirements unless [architecture.md](ar
 - **Configuration:** Prefer Lambda environment variables for Terraform-owned non-secret deployment
   settings and exact resource references. Use Parameter Store only for values that require
   controlled secret storage or out-of-band rotation.
-- **Network:** Aurora in private subnets; Lambdas that need DB access run in VPC with VPC endpoints.
+- **Network:** Use private connectivity for private AWS databases and TLS for external database
+  connections. Do not add a VPC or NAT gateway unless the selected architecture requires it.
 - **Data integrity:** S3 versioning + conditional writes; consider S3 Object Lock (governance mode) for raw data.
 - **Detection:** CloudTrail (org trail), GuardDuty, Security Hub, IAM Access Analyzer.
 - **Supply chain:** pin dependencies, scan with `pip-audit` and Dependabot; sign Lambda code (optional).
@@ -39,24 +40,27 @@ to this repository. Treat items here as requirements unless [architecture.md](ar
 - Retries with exponential backoff and jitter for provider calls; respect provider rate limits.
 - Connect workflow stages with events and queues rather than chaining Lambdas directly; split long work
   into bounded, retry-safe items.
-- Aurora: automated backups, point-in-time recovery, deletion protection in prod; test restores.
+- Verify database backup and restore capabilities and rehearse recovery into a separate target.
+  Preserve canonical evidence sources during recovery.
 - Set Lambda reserved concurrency for consumers that hit rate-limited providers or the database.
 
 ## Performance efficiency
 - `arm64` (Graviton) Lambdas; right-size memory with AWS Lambda Power Tuning.
 - Initialize clients outside the handler; keep deployment packages small; avoid heavy imports at module scope.
-- RDS Proxy (or Data API) to avoid exhausting DB connections from concurrent Lambdas.
+- Bound database connections with pooling or connection limits, Lambda reserved concurrency and
+  scoped connect/retry/statement deadlines. Use an appropriate connection mode for migrations.
 
 ## Cost optimization
 - AWS Budgets with alerts per environment; cost allocation tags (`project`, `environment`, `owner`, `cost-center`).
 - S3 lifecycle tiering for raw data; CloudWatch log retention set explicitly (e.g. 30 days dev, 365 prod).
-- Aurora Serverless v2 minimum capacity tuned per environment (allow scale-to-zero in dev if available).
+- Verify selected database capacity limits, costs and data residency. Test scale-to-zero wake-up
+  behavior against the application's connection deadline.
 - LLM calls: per-run token budgets, caching of unchanged inputs, and thresholds so only meaningful changes
   trigger research (see [investment-methodology.md](investment-methodology.md)).
 - Prefer VPC endpoints over NAT Gateway for AWS service traffic.
 
 ## Operational excellence
-- Everything in Terraform; no console changes in staging/prod.
+- Manage AWS infrastructure in Terraform; no ad hoc console changes in staging/prod.
 - Structured logs, metrics, and traces per [observability.md](observability.md); dashboards and alarms as code.
 - Deploy with Lambda aliases and gradual traffic shifting (CodeDeploy) in prod; automatic rollback on alarms.
 - Runbooks for DLQ redrive, provider outage, and data backfill (add under `docs/runbooks/` as they arise).

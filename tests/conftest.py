@@ -7,7 +7,7 @@ import shlex
 import shutil
 import socket
 import subprocess
-from collections.abc import Iterator, Mapping
+from collections.abc import Buffer, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -25,11 +25,12 @@ from tests.network_policy import is_test_destination_allowed
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 MIGRATIONS_DIRECTORY = REPOSITORY_ROOT / "migrations"
 _ALLOWED_DATABASE_PORTS: set[int] = set()
+type _SocketAddress = tuple[object, ...] | str | Buffer
+
 _TEST_ROLE_GROUPS = {
     "worker": "market_data_worker",
-    "operator": "market_data_operator",
     "reader": "research_reader",
-    "evidence": "evidence_resolver",
+    "migrator": "sec_facts_migrator",
 }
 
 
@@ -136,6 +137,8 @@ def blocked_network(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Block sockets except connections to the active disposable database port."""
+    # Set up Moto before blocking sockets; pytest injects the fixture by name.
+    del mocked_aws_services
     socket_type = socket.socket
     original_connect = socket_type.connect
     original_connect_ex = socket_type.connect_ex
@@ -153,24 +156,27 @@ def blocked_network(
                 "Tests may connect only to an explicitly provisioned loopback PostgreSQL port."
             )
 
-    def guarded_connect(sock: socket.socket, address: object) -> None:
+    def guarded_connect(sock: socket.socket, address: _SocketAddress) -> None:
         check_destination(address)
         original_connect(sock, address)
 
-    def guarded_connect_ex(sock: socket.socket, address: object) -> int:
+    def guarded_connect_ex(sock: socket.socket, address: _SocketAddress) -> int:
         check_destination(address)
         return original_connect_ex(sock, address)
 
     def guarded_getaddrinfo(
         host: str | None,
         port: str | int | None,
-        *args: object,
-        **kwargs: object,
-    ) -> list[tuple[object, ...]]:
+        family: int = 0,
+        type: int = 0,
+        proto: int = 0,
+        flags: int = 0,
+    ) -> Sequence[tuple[object, ...]]:
         check_destination((host, port))
-        return original_getaddrinfo(host, port, *args, **kwargs)
+        return original_getaddrinfo(host, port, family, type, proto, flags)
 
     def deny_name_resolution(*args: object, **kwargs: object) -> NoReturn:
+        del args, kwargs
         raise AssertionError("Tests may not perform hostname resolution.")
 
     def local_test_hostname() -> str:
@@ -180,17 +186,27 @@ def blocked_network(
 
     def guarded_sendto(
         sock: socket.socket,
-        data: bytes,
-        *args: object,
+        data: Buffer,
+        address_or_flags: _SocketAddress | int | None = None,
+        address: _SocketAddress | None = None,
+        /,
     ) -> int:
-        if not args:
+        if address_or_flags is None:
             raise AssertionError("Unconnected socket sends are disabled in tests.")
-        check_destination(args[-1])
-        return original_sendto(sock, data, *args)
+        if address is None:
+            check_destination(address_or_flags)
+            if isinstance(address_or_flags, int):
+                raise TypeError("sendto requires a destination address.")
+            return original_sendto(sock, data, address_or_flags)
+        check_destination(address)
+        if not isinstance(address_or_flags, int):
+            raise TypeError("sendto flags must be an integer.")
+        return original_sendto(sock, data, address_or_flags, address)
 
     if request.node.get_closest_marker("integration") is None:
 
         def deny_socket_use(*args: object, **kwargs: object) -> NoReturn:
+            del args, kwargs
             raise AssertionError("Unit tests must not create or use sockets.")
 
         for method in (
@@ -283,6 +299,7 @@ def integration_database(tmp_path_factory: pytest.TempPathFactory) -> Iterator[I
                 "start",
             ],
             "start disposable PostgreSQL",
+            output_file=data_directory / "pg_ctl.log" if os.name == "nt" else None,
         )
         started = True
         _ALLOWED_DATABASE_PORTS.add(port)
@@ -335,7 +352,12 @@ def _postgres_binaries() -> tuple[Path, Path, Path]:
         raise RuntimeError(f"Unable to locate PostgreSQL server binaries: {result.stderr.strip()}")
 
     binary_directory = Path(result.stdout.strip())
-    binaries = tuple(binary_directory / name for name in ("initdb", "pg_ctl", "postgres"))
+    suffix = ".exe" if os.name == "nt" else ""
+    binaries = (
+        binary_directory / f"initdb{suffix}",
+        binary_directory / f"pg_ctl{suffix}",
+        binary_directory / f"postgres{suffix}",
+    )
     missing = [str(path) for path in binaries if not path.is_file()]
     if missing:
         pytest.fail(f"Missing PostgreSQL server binaries: {', '.join(missing)}")
@@ -377,8 +399,20 @@ def _postgres_dsn(user: str, password: str, host: str, port: int, database: str)
     )
 
 
-def _run_postgres_command(command: list[str], operation: str) -> None:
+def _run_postgres_command(
+    command: list[str], operation: str, *, output_file: Path | None = None
+) -> None:
     environment = {key: value for key, value in os.environ.items() if not key.startswith("PG")}
+    if output_file is not None:
+        # The Windows server can inherit pg_ctl's output handles; pipes would wait for shutdown.
+        with output_file.open("w", encoding="utf-8") as output:
+            result = subprocess.run(
+                command, check=False, stdout=output, stderr=subprocess.STDOUT, env=environment
+            )
+        if result.returncode != 0:
+            details = output_file.read_text(encoding="utf-8", errors="replace").strip()
+            raise RuntimeError(f"Could not {operation}: {details}")
+        return
     result = subprocess.run(command, check=False, capture_output=True, text=True, env=environment)
     if result.returncode != 0:
         details = result.stderr.strip() or result.stdout.strip()
@@ -397,8 +431,11 @@ def _apply_migrations(admin_dsn: str) -> bool:
 
     yoyo_dsn = admin_dsn.replace("postgresql://", "postgresql+psycopg://", 1)
     backend = get_backend(yoyo_dsn)
-    with backend.lock():
-        backend.apply_migrations(backend.to_apply(migrations))
+    try:
+        with backend.lock():
+            backend.apply_migrations(backend.to_apply(migrations))
+    finally:
+        backend.connection.close()
     return True
 
 
