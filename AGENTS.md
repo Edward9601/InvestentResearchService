@@ -83,6 +83,9 @@ invalid input, and error propagation. Follow [docs/testing.md](docs/testing.md).
 
 - [ ] Invariants in section 2 still hold.
 - [ ] Run applicable Python checks: `pytest`, `ruff check .`, `ruff format --check .`, and `mypy --strict`.
+- [ ] For every Python change, you MUST run Pylance `textDocument/diagnostic` on each changed
+      `.py` file, including tests and scripts. Fix diagnostics introduced by the change and rerun
+      Pylance. If Pylance is unavailable, report the check as blocked; mypy and Ruff do not substitute for it.
 - [ ] Run applicable infrastructure checks: `terraform fmt -check`, `terraform validate`, and static security scanning.
 - [ ] Check results pass before marking the relevant work verified.
 - [ ] Non-trivial code has explanatory comments; new log events follow the observability schema.
