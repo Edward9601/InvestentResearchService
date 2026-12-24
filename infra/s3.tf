@@ -314,6 +314,30 @@ data "aws_iam_policy_document" "state_bucket" {
     }
   }
 
+  # Runtime roles may only update the shared rate gate through compare-and-swap, so a client
+  # that omits If-Match cannot blindly overwrite the cooldown or the unresolved-attempt marker.
+  statement {
+    sid       = "RequireConditionalRateStateUpdate"
+    effect    = "Deny"
+    actions   = ["s3:PutObject"]
+    resources = ["${aws_s3_bucket.state.arn}/rate-state/*"]
+
+    principals {
+      type = "AWS"
+      identifiers = [
+        aws_iam_role.fetch.arn,
+        aws_iam_role.processing.arn,
+        aws_iam_role.evidence.arn
+      ]
+    }
+
+    condition {
+      test     = "Null"
+      variable = "s3:if-match"
+      values   = ["true"]
+    }
+  }
+
   statement {
     sid     = "DenyRuntimeStateDeletion"
     effect  = "Deny"

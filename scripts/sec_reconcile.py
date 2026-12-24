@@ -10,7 +10,7 @@ from urllib.parse import quote_plus
 
 import boto3  # type: ignore[import-untyped]
 
-from research_engine.core.recovery import (
+from research_engine.ingestion.recovery import (
     EvidenceItem,
     ReconciliationStore,
     inspect_run_reconciliation,

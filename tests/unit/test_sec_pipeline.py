@@ -11,16 +11,6 @@ import pytest
 from botocore.exceptions import ClientError
 from moto import mock_aws
 
-from research_engine.core.archive import (
-    ArchiveError,
-    RetrievalReceipt,
-    S3Store,
-    capture_raw_object,
-    create_receipt,
-    process_receipt,
-    record_scheduled_run_success,
-    verify_raw_version,
-)
 from research_engine.core.config import EnvironmentVariable, get_settings
 from research_engine.core.observability import (
     derive_run_status,
@@ -28,7 +18,18 @@ from research_engine.core.observability import (
     emf_metric,
     redact_safe_text,
 )
-from research_engine.core.rate_state import (
+from research_engine.ingestion.archive import (
+    ArchiveError,
+    RetrievalReceipt,
+    S3Store,
+    capture_raw_object,
+    create_receipt,
+    process_receipt,
+    record_outcome,
+    record_scheduled_run_success,
+    verify_raw_version,
+)
+from research_engine.ingestion.rate_state import (
     RateState,
     RateStateError,
     S3TextStore,
@@ -36,7 +37,7 @@ from research_engine.core.rate_state import (
     parse_rate_state,
     persist_rate_state,
 )
-from research_engine.core.recovery import (
+from research_engine.ingestion.recovery import (
     EvidenceItem,
     EvidenceStore,
     ReconciliationError,
@@ -46,14 +47,14 @@ from research_engine.core.recovery import (
     list_run_receipts,
     requeue_missing_outcomes,
 )
-from research_engine.core.sec_client import (
+from research_engine.ingestion.sec_client import (
     HttpResponse,
     SecClient,
     SecClientError,
     SecResponseTooLarge,
     parse_retry_after,
 )
-from research_engine.core.sec_ingestion import (
+from research_engine.ingestion.sec_ingestion import (
     ConfigurationError,
     IngestionConfig,
     bind_run_scope,
@@ -61,7 +62,7 @@ from research_engine.core.sec_ingestion import (
     parse_fetch_event,
     parse_item_id,
 )
-from research_engine.core.sec_pipeline import (
+from research_engine.ingestion.sec_pipeline import (
     S3ListingStore,
     _has_pending_receipt,
     _schedule_deferred_retry,
@@ -184,6 +185,12 @@ def test_sec_client_uses_response_completion_time_for_receipt_and_retry_after() 
         ("Fri, 27 Nov 2026 11:59:00 GMT", None),
         ("2026-11-27T12:01:00Z", 60),
         ("2026-11-27T12:01:00", None),
+        # int() would accept these; RFC 9110 delta-seconds is plain ASCII digits only.
+        ("1_000", None),
+        ("+5", None),
+        ("\uff19\uff10", None),
+        ("", None),
+        (" 90 ", 90),
     ],
 )
 def test_parse_retry_after_bounds_cooldowns(value: str | None, expected: int | None) -> None:
@@ -462,7 +469,7 @@ def test_processing_receipt_verifies_raw_version_before_success() -> None:
         s3 = boto3.client("s3", region_name="us-east-1")
         s3.create_bucket(Bucket="research-raw")
         enable_versioning(s3, "research-raw")
-        body = b'{"cik":"0000002488"}'
+        body = b'{"cik":"0000002488","facts":{}}'
         captured = capture_raw_object(
             as_s3_store(s3),
             bucket_name="research-raw",
@@ -520,7 +527,7 @@ def test_evidence_listing_download_and_missing_outcome_requeue(tmp_path: Path) -
         body = b'{"cik":"0000002488"}'
         raw = s3.put_object(Bucket="research-raw", Key="raw/test", Body=body)
         raw_version = raw["VersionId"]
-        from research_engine.core.archive import sha256_hex
+        from research_engine.ingestion.archive import sha256_hex
 
         sha256 = sha256_hex(body)
         s3.put_object(
@@ -708,6 +715,11 @@ def test_redact_safe_text_removes_urls_and_contact_values() -> None:
     assert "[REDACTED_URL]" in redacted
 
 
+@pytest.mark.parametrize("header", ["Bearer \t test-token", "Authorization \t: \t test-token"])
+def test_redact_safe_text_removes_auth_with_or_without_delimiter(header: str) -> None:
+    assert redact_safe_text(f"prefix {header} suffix") == "prefix [REDACTED_AUTH] suffix"
+
+
 def test_settings_uses_deployment_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(EnvironmentVariable.APP_ENV, "staging")
     monkeypatch.setenv(EnvironmentVariable.SEC_RAW_BUCKET_NAME, "research-raw")
@@ -803,12 +815,14 @@ def _process(
 @pytest.mark.parametrize(
     ("body", "http_status", "status", "reason"),
     [
-        (b'{"cik":"0000002488"}', 200, "success", "validated"),
-        (b'{"cik":2488}', 200, "success", "validated"),
+        (b'{"cik":"0000002488","facts":{}}', 200, "success", "validated"),
+        (b'{"cik":2488,"facts":{}}', 200, "success", "validated"),
         (b'{"error":"throttled"}', 429, "failed", "http_error"),
         (b"not-json", 200, "failed", "invalid_json"),
         (b"[1,2]", 200, "failed", "invalid_json"),
         (b'{"cik":"0001713445"}', 200, "failed", "cik_mismatch"),
+        (b'{"cik":"0000002488"}', 200, "failed", "shape_mismatch"),
+        (b'{"cik":"0000002488","facts":[]}', 200, "failed", "shape_mismatch"),
         (b'{"cik":"0000002488"}', True, "failed", "integrity_mismatch"),
     ],
 )
@@ -823,6 +837,69 @@ def test_process_receipt_records_allowlisted_outcome(
         assert (outcome["status"], outcome["reason"]) == (status, reason)
         success_markers = s3.list_objects_v2(Bucket="research-raw", Prefix="item-success/")
         assert ("Contents" in success_markers) == (status == "success")
+
+
+def test_submissions_item_requires_filings_not_facts() -> None:
+    with mock_aws():
+        s3 = boto3.client("s3", region_name="us-east-1")
+        s3.create_bucket(Bucket="research-raw")
+        enable_versioning(s3, "research-raw")
+        wrong = _process(s3, b'{"cik":"0000002488","facts":{}}', item_id="amd-submissions")
+        assert (wrong["status"], wrong["reason"]) == ("failed", "shape_mismatch")
+        right = _process(s3, b'{"cik":"0000002488","filings":{}}', item_id="amd-submissions")
+        assert right["status"] == "success"
+
+
+def test_record_outcome_reports_whether_it_created_the_outcome() -> None:
+    with mock_aws():
+        s3 = boto3.client("s3", region_name="us-east-1")
+        s3.create_bucket(Bucket="research-raw")
+        enable_versioning(s3, "research-raw")
+        store = as_s3_store(s3)
+        args = {"run_id": "run-1", "item_id": "amd-companyfacts", "attempt_id": "attempt-1"}
+        outcome = {"status": "success", "reason": "validated"}
+        marker = "receipts/run-1/amd-companyfacts/attempt-1.json"
+        assert record_outcome(
+            store, bucket_name="research-raw", outcome=outcome, success_receipt_key=marker, **args
+        )
+        # A duplicate delivery replays the write and must be reported as not newly created.
+        assert not record_outcome(
+            store, bucket_name="research-raw", outcome=outcome, success_receipt_key=marker, **args
+        )
+
+
+def test_failed_http_capture_is_reported_separately_from_completed_items() -> None:
+    with mock_aws():
+        s3 = boto3.client("s3", region_name="us-east-1")
+        _seed_rate_state(s3)
+        # The 5xx has no Retry-After on a non-throttle status, so no deferral is scheduled.
+        transport = FakeTransport(
+            [
+                HttpResponse(status=500, headers={}, body=b"{}"),
+                HttpResponse(status=200, headers={}, body=b"{}"),
+            ]
+        )
+        times = iter([NOW, NOW + timedelta(seconds=2)])
+        result = fetch_company(
+            parse_fetch_event({"run_id": "run-1", "company": "AMD", "canonical_scope": ["AMD"]}),
+            config=_config(),
+            s3=as_listing_store(s3),
+            sec_client=SecClient(
+                user_agent="PersonalResearch/1.0 (contact: maintainer@example.com)",
+                transport=transport,
+                max_response_bytes=100,
+                clock=lambda: NOW,
+            ),
+            scheduler=RecordingScheduler(),
+            fetch_lambda_arn="arn:aws:lambda:us-east-1:123456789012:function:fetch",
+            scheduler_role_arn="arn:aws:iam::123456789012:role/scheduler",
+            scheduler_dlq_arn="arn:aws:sqs:us-east-1:123456789012:dlq",
+            now=NOW,
+            clock=lambda: next(times),
+        )
+        assert result["status"] == "captured_with_errors"
+        assert result["failed_items"] == ["amd-companyfacts"]
+        assert result["completed_items"] == ["amd-submissions"]
 
 
 def test_process_receipt_rejects_unknown_item_instead_of_guessing_company() -> None:
@@ -1013,8 +1090,100 @@ def test_retry_after_on_last_item_defers_follow_up() -> None:
         scheduler = RecordingScheduler()
         result = _fetch(s3, transport, scheduler)
         assert result["status"] == "deferred"
-        assert result["completed_items"] == ["amd-companyfacts", "amd-submissions"]
+        # The throttled response is archived but is not a collected dataset.
+        assert result["completed_items"] == ["amd-companyfacts"]
+        assert result["failed_items"] == ["amd-submissions"]
         assert scheduler.calls[0]["ScheduleExpression"] == "at(2026-11-27T12:02:00)"
+
+
+def test_second_dataset_is_fetched_inline_once_the_real_clock_passes_the_gate() -> None:
+    with mock_aws():
+        s3 = boto3.client("s3", region_name="us-east-1")
+        _seed_rate_state(s3)
+        transport = FakeTransport(
+            [
+                HttpResponse(status=200, headers={}, body=b"{}"),
+                HttpResponse(status=200, headers={}, body=b"{}"),
+            ]
+        )
+        scheduler = RecordingScheduler()
+        # The first item reserves a 1s gate; the clock read for the second item is 2s later.
+        times = iter([NOW, NOW + timedelta(seconds=2)])
+        result = fetch_company(
+            parse_fetch_event({"run_id": "run-1", "company": "AMD", "canonical_scope": ["AMD"]}),
+            config=_config(),
+            s3=as_listing_store(s3),
+            sec_client=SecClient(
+                user_agent="PersonalResearch/1.0 (contact: maintainer@example.com)",
+                transport=transport,
+                max_response_bytes=100,
+                clock=lambda: NOW,
+            ),
+            scheduler=scheduler,
+            fetch_lambda_arn="arn:aws:lambda:us-east-1:123456789012:function:fetch",
+            scheduler_role_arn="arn:aws:iam::123456789012:role/scheduler",
+            scheduler_dlq_arn="arn:aws:sqs:us-east-1:123456789012:dlq",
+            now=NOW,
+            clock=lambda: next(times),
+        )
+        assert result["status"] == "captured"
+        assert transport.calls == 2
+        assert scheduler.calls == []
+
+
+def test_second_dataset_still_defers_while_the_gate_is_closed() -> None:
+    with mock_aws():
+        s3 = boto3.client("s3", region_name="us-east-1")
+        _seed_rate_state(s3)
+        transport = FakeTransport([HttpResponse(status=200, headers={}, body=b"{}")])
+        scheduler = RecordingScheduler()
+        result = _fetch(s3, transport, scheduler)
+        # With the clock frozen at the invocation start the 1s gate has not opened yet.
+        assert result["status"] == "deferred"
+        assert transport.calls == 1
+        assert scheduler.calls[0]["ScheduleExpression"] == "at(2026-11-27T12:00:01)"
+
+
+def test_throttle_response_without_retry_after_defers_follow_up_work() -> None:
+    with mock_aws():
+        s3 = boto3.client("s3", region_name="us-east-1")
+        _seed_rate_state(s3)
+        transport = FakeTransport([HttpResponse(status=429, headers={}, body=b"{}")])
+        scheduler = RecordingScheduler()
+        result = _fetch(s3, transport, scheduler)
+        assert result["status"] == "deferred"
+        # A default ten-minute cooldown stops the next dataset or a duplicate delivery.
+        assert scheduler.calls[0]["ScheduleExpression"] == "at(2026-11-27T12:10:00)"
+        state = load_rate_state(as_rate_store(s3), bucket_name="research-state")
+        assert state.not_before == NOW + timedelta(seconds=600)
+        assert transport.calls == 1
+
+
+@pytest.mark.parametrize(
+    ("status", "headers", "expected"),
+    [
+        (429, {}, 600),
+        (403, {}, 600),
+        (503, {}, 600),
+        (429, {"Retry-After": "abc"}, 600),
+        (429, {"Retry-After": "Fri, 27 Nov 2026 11:00:00 GMT"}, 600),
+        (429, {"Retry-After": "120"}, 120),
+        # HTTP field names are case-insensitive, so a lower-cased header must still apply.
+        (429, {"retry-after": "120"}, 120),
+        (200, {"RETRY-AFTER": "30"}, 30),
+        (200, {}, None),
+        (404, {}, None),
+    ],
+)
+def test_sec_client_cooldown_for_throttle_statuses_and_header_casing(
+    status: int, headers: dict[str, str], expected: int | None
+) -> None:
+    client = SecClient(
+        user_agent="PersonalResearch/1.0 (contact: maintainer@example.com)",
+        transport=FakeTransport([HttpResponse(status=status, headers=headers, body=b"{}")]),
+        clock=lambda: NOW,
+    )
+    assert client.get(cik="0000002488", dataset="companyfacts").retry_after_seconds == expected
 
 
 def test_fetch_skips_items_with_success_markers_without_sending() -> None:
@@ -1213,8 +1382,8 @@ def test_verify_raw_version_fails_closed(get_object: object, message: str) -> No
 
 
 def test_process_receipt_surfaces_outcome_and_marker_write_failures() -> None:
-    body = b'{"cik":"0000002488"}'
-    from research_engine.core.archive import sha256_hex
+    body = b'{"cik":"0000002488","facts":{}}'
+    from research_engine.ingestion.archive import sha256_hex
 
     receipt: dict[str, object] = {
         "run_id": "r",
@@ -1525,7 +1694,7 @@ def test_fetch_event_rejects_inconsistent_scope(event: dict[str, object]) -> Non
 
 
 def test_run_scope_binding_fails_closed_on_storage_errors() -> None:
-    from research_engine.core.sec_ingestion import RunScopeConflict, bind_run_scope
+    from research_engine.ingestion.sec_ingestion import RunScopeConflict, bind_run_scope
 
     event = parse_fetch_event({"run_id": "r", "company": "AMD", "canonical_scope": ["AMD"]})
     with pytest.raises(ConfigurationError, match="unable to create"):
@@ -1565,7 +1734,7 @@ class _FakeSsm:
 )
 def test_load_ingestion_config_maps_parameter_store_failures(result: object, message: str) -> None:
     from research_engine.core.config import Settings
-    from research_engine.core.sec_ingestion import load_ingestion_config
+    from research_engine.ingestion.sec_ingestion import load_ingestion_config
 
     settings = Settings(
         raw_bucket_name="research-raw",
@@ -1586,7 +1755,7 @@ def test_load_ingestion_config_maps_parameter_store_failures(result: object, mes
 
 def test_load_raw_bucket_name_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
     from research_engine.core.config import Settings
-    from research_engine.core.sec_ingestion import load_raw_bucket_name
+    from research_engine.ingestion.sec_ingestion import load_raw_bucket_name
 
     with pytest.raises(ConfigurationError, match="raw_bucket"):
         load_raw_bucket_name(Settings(raw_bucket_name=" "))
@@ -1603,7 +1772,7 @@ def test_urllib_transport_disables_redirects_and_returns_http_errors(
     import urllib.request
     from email.message import Message
 
-    from research_engine.core.sec_client import NoRedirectHandler, UrllibTlsTransport
+    from research_engine.ingestion.sec_client import NoRedirectHandler, UrllibTlsTransport
 
     handler = NoRedirectHandler()
     assert (
@@ -1675,7 +1844,7 @@ def test_urllib_transport_rejects_oversized_success_and_error_bodies(
     import urllib.request
     from email.message import Message
 
-    from research_engine.core.sec_client import UrllibTlsTransport
+    from research_engine.ingestion.sec_client import UrllibTlsTransport
 
     if status == 200:
 
@@ -1734,7 +1903,7 @@ def test_urllib_transport_accepts_exact_response_limit(
     import urllib.request
     from email.message import Message
 
-    from research_engine.core.sec_client import UrllibTlsTransport
+    from research_engine.ingestion.sec_client import UrllibTlsTransport
 
     class Response:
         headers = Message()

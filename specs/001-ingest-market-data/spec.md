@@ -1,7 +1,7 @@
 # Feature Specification: SEC Data Ingestion
 
 **Created**: 2026-11-23 | **Revised**: 2026-11-26
-**Status**: Draft, SEC-first milestone
+**Status**: Complited, SEC-first milestone
 
 ## User Scenarios & Testing
 
@@ -50,9 +50,9 @@ As the maintainer, I want to identify and retrieve the original response and its
 - **FR-002**: Support an operator-initiated run and a configurable recurring run. A run covers both datasets for the selected companies; recurring collection defaults to daily.
 - **FR-003**: Preserve complete response entity bytes before parsing, including complete error responses where available. Record source, company, CIK, dataset, HTTP status, UTC retrieval completion time, run and attempt identity, checksum and size. Retain distinct successful retrievals even when their bytes match; retries of the same already-completed run item must not create another success marker.
 - **FR-004**: Store raw evidence in protected, content-addressed S3 objects with integrity verification and no routine deletion. Enforce create-only writes and deny runtime deletion for raw objects and immutable receipts, including when a client omits the conditional header. Preserve append-only retrieval records separately from content so repeated identical responses remain traceable.
-- **FR-005**: Check a successful response is valid JSON and identifies the expected CIK before reporting success. Preserve the response on validation failure and report a safe reason. No normalized facts are published by this milestone.
-- **FR-006**: Identify requests to the SEC with a descriptive User-Agent and contact address. Adhere to the current SEC fair-access policy, coordinate all requests made by this collector, and use bounded timeouts and retries. Persist rate-limit and retry-delay state across invocations; fail closed when a previous attempt's outcome is uncertain. Surface a failure rather than silently ignoring a limit or incomplete transfer.
-- **FR-007**: Bind each run ID to its canonical company and dataset scope before source requests; reject a reuse with different scope without side effects. Duplicate delivery and retry must not overwrite evidence or duplicate a completed run item. Independent items remain independently recoverable; partial or failed runs must not be reported as successful.
+- **FR-005**: Check a successful response is valid JSON, identifies the expected CIK and carries the dataset's payload (`facts` for company facts, `filings` for submissions) before reporting success. Preserve the response on validation failure and report a safe reason. No normalized facts are published by this milestone.
+- **FR-006**: Identify requests to the SEC with a descriptive User-Agent and contact address. Adhere to the current SEC fair-access policy, coordinate all requests made by this collector, and use bounded timeouts and retries. Persist rate-limit and retry-delay state across invocations, applying a conservative default cooldown when a throttling response carries no usable retry delay; fail closed when a previous attempt's outcome is uncertain. Surface a failure rather than silently ignoring a limit or incomplete transfer.
+- **FR-007**: Bind each run ID to its canonical company and dataset scope, including the selected datasets, before source requests; reject a reuse with different scope or dataset selection without side effects. Duplicate delivery and retry must not overwrite evidence or duplicate a completed run item. Independent items remain independently recoverable; partial or failed runs must not be reported as successful.
 - **FR-008**: Provide safe run diagnostics with company, dataset, outcomes and failure category, plus alerts and a recovery path for exhausted asynchronous failures. (A stale-collection alarm was removed by maintainer decision; scheduled-run success markers remain as evidence.) Do not log full responses, contact details, credentials or unsanitized provider errors.
 - **FR-009**: Restrict archive access and modification, use encryption in transit and at rest, and prevent the worker from deleting archived evidence. Tests must not call real AWS or the SEC.
 - **FR-010**: Make retained responses and metadata available to an authorized operator without a further SEC request. No raw retrieval or later reprocessing may be represented as information known before its actual availability.

@@ -13,9 +13,10 @@ from typing import Protocol, cast
 from botocore.exceptions import ClientError  # type: ignore[import-untyped]
 
 from research_engine.core.logging import get_logger, run_log_id, safe_error_context
-from research_engine.core.sec_ingestion import parse_item_id, validate_response_identity
+from research_engine.ingestion.sec_ingestion import parse_item_id, validate_response_identity
 
 logger = get_logger(__name__)
+_JSON_CONTENT_TYPE = "application/json"
 
 
 class ArchiveError(RuntimeError):
@@ -176,7 +177,7 @@ def create_receipt(
             Key=receipt.receipt_key,
             Body=body,
             IfNoneMatch="*",
-            ContentType="application/json",
+            ContentType=_JSON_CONTENT_TYPE,
         )
         return True
     except ClientError as exc:
@@ -240,22 +241,26 @@ def record_outcome(
     param: attempt_id: The identifier of the attempt for the item.
     param: outcome: A mapping representing the outcome to be recorded.
     param: success_receipt_key: The S3 key of the success receipt, if applicable.
-    return: True if the outcome was recorded successfully, False otherwise.
+    return: True if this call created the outcome record, False if it already existed
+        (a duplicate delivery); a missing success marker is still created either way.
+    raise ArchiveError: If the outcome or success marker could not be written.
     """
     outcome_key = f"outcomes/{run_id}/{item_id}/{attempt_id}.json"
     outcome_body = json.dumps(outcome, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    created = True
     try:
         s3.put_object(
             Bucket=bucket_name,
             Key=outcome_key,
             Body=outcome_body,
             IfNoneMatch="*",
-            ContentType="application/json",
+            ContentType=_JSON_CONTENT_TYPE,
         )
     except ClientError as exc:
         code = exc.response.get("Error", {}).get("Code")
         if code not in {"PreconditionFailed", "412"}:
             raise ArchiveError("outcome write failed") from exc
+        created = False
     if outcome.get("status") == "success" and success_receipt_key is not None:
         marker = json.dumps(
             {"receipt_key": success_receipt_key},
@@ -268,13 +273,13 @@ def record_outcome(
                 Key=f"item-success/{run_id}/{item_id}.json",
                 Body=marker,
                 IfNoneMatch="*",
-                ContentType="application/json",
+                ContentType=_JSON_CONTENT_TYPE,
             )
         except ClientError as exc:
             code = exc.response.get("Error", {}).get("Code")
             if code not in {"PreconditionFailed", "412"}:
                 raise ArchiveError("success marker write failed") from exc
-    return True
+    return created
 
 
 def record_scheduled_run_success(
@@ -336,7 +341,7 @@ def record_scheduled_run_success(
             Key=marker_key,
             Body=marker,
             IfNoneMatch="*",
-            ContentType="application/json",
+            ContentType=_JSON_CONTENT_TYPE,
         )
         return completed_at.astimezone(UTC)
     except ClientError as exc:

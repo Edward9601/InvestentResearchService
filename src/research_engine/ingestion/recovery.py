@@ -10,9 +10,9 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Protocol, cast
 
-from research_engine.core.archive import S3Store, verify_raw_version
 from research_engine.core.observability import derive_run_status, safe_reason
-from research_engine.core.sec_ingestion import parse_item_id
+from research_engine.ingestion.archive import S3Store, verify_raw_version
+from research_engine.ingestion.sec_ingestion import parse_item_id
 
 # Maximum age for reconciliation of receipts, beyond which they are considered stale.
 MAX_RECONCILIATION_AGE = timedelta(days=14)
@@ -82,6 +82,9 @@ class BodyStream(Protocol):
     def read(self) -> bytes: ...
 
 
+type _ReceiptStatus = tuple[str, str | None]
+
+
 def list_run_receipts(
     s3: EvidenceStore,
     *,
@@ -108,61 +111,32 @@ def list_run_receipts(
 
     receipts = [_read_evidence_item(s3, bucket_name, run_id, entry) for entry in contents]
     outcome_keys = _collect_prefix_keys(s3, bucket_name, f"outcomes/{run_id}/")
-    attempt_counts: dict[str, int] = {}
+    receipts_by_item: dict[str, list[EvidenceItem]] = {}
     for item in receipts:
-        attempt_counts[item.item_id] = attempt_counts.get(item.item_id, 0) + 1
+        receipts_by_item.setdefault(item.item_id, []).append(item)
 
-    attempt_outcomes: dict[tuple[str, str], tuple[str, str | None]] = {}
-    for item in receipts:
-        outcome_key = f"outcomes/{run_id}/{item.item_id}/{item.attempt_id}.json"
-        if outcome_key not in outcome_keys:
-            attempt_outcomes[(item.item_id, item.attempt_id)] = ("pending", None)
-            continue
-        response = s3.get_object(Bucket=bucket_name, Key=outcome_key)
-        body = _read_body(response.get("Body"))
-        try:
-            outcome = json.loads(body)
-        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-            raise ReconciliationError("receipt outcome is invalid") from exc
-        if not isinstance(outcome, dict) or outcome.get("status") not in {"success", "failed"}:
-            raise ReconciliationError("receipt outcome status is invalid")
-        status = str(outcome["status"])
-        reason = outcome.get("reason")
-        if status == "failed":
-            if not isinstance(reason, str):
-                raise ReconciliationError("receipt failure reason is invalid")
-            attempt_outcomes[(item.item_id, item.attempt_id)] = (status, safe_reason(reason))
-        else:
-            attempt_outcomes[(item.item_id, item.attempt_id)] = (status, None)
+    attempt_outcomes = {
+        (item.item_id, item.attempt_id): _read_attempt_outcome(
+            s3,
+            bucket_name,
+            f"outcomes/{run_id}/{item.item_id}/{item.attempt_id}.json",
+            outcome_keys,
+        )
+        for item in receipts
+    }
 
     success_keys = _collect_prefix_keys(s3, bucket_name, f"item-success/{run_id}/")
-    item_states: dict[str, tuple[str, str | None]] = {}
-    for item_id in attempt_counts:
-        success_key = f"item-success/{run_id}/{item_id}.json"
-        if success_key in success_keys:
-            response = s3.get_object(Bucket=bucket_name, Key=success_key)
-            try:
-                marker = json.loads(_read_body(response.get("Body")))
-            except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-                raise ReconciliationError("item success marker is invalid") from exc
-            receipt_keys = {item.receipt_key for item in receipts if item.item_id == item_id}
-            if not isinstance(marker, dict) or marker.get("receipt_key") not in receipt_keys:
-                raise ReconciliationError("item success marker does not reference a listed receipt")
-            item_states[item_id] = ("success", None)
-            continue
-        statuses = [
-            attempt_outcomes[(item.item_id, item.attempt_id)]
-            for item in receipts
-            if item.item_id == item_id
-        ]
-        if any(status in {"pending", "success"} for status, _ in statuses):
-            item_states[item_id] = ("pending", None)
-        else:
-            failure_reason = next(
-                (reason for status, reason in reversed(statuses) if status == "failed"),
-                None,
-            )
-            item_states[item_id] = ("failed", failure_reason)
+    item_states = {
+        item_id: _read_item_state(
+            s3,
+            bucket_name,
+            f"item-success/{run_id}/{item_id}.json",
+            success_keys,
+            attempts,
+            attempt_outcomes,
+        )
+        for item_id, attempts in receipts_by_item.items()
+    }
 
     enriched: list[EvidenceItem] = []
     for item in receipts:
@@ -173,22 +147,63 @@ def list_run_receipts(
                 item,
                 status=item_status,
                 attempt_status=attempt_status,
-                attempt_count=attempt_counts[item.item_id],
+                attempt_count=len(receipts_by_item[item.item_id]),
                 failure_reason=failure_reason,
             )
         )
     return enriched
 
 
-def _read_evidence_item(
-    s3: EvidenceStore, bucket_name: str, run_id: str, entry: object
-) -> EvidenceItem:
-    if not isinstance(entry, Mapping):
-        raise _MalformedReceipt("receipt listing contains an invalid entry")
-    key = entry.get("Key")
-    if not isinstance(key, str):
-        raise _MalformedReceipt("receipt listing contains an invalid key")
+def _read_attempt_outcome(
+    s3: EvidenceStore, bucket_name: str, outcome_key: str, outcome_keys: set[str]
+) -> _ReceiptStatus:
+    if outcome_key not in outcome_keys:
+        return "pending", None
+    response = s3.get_object(Bucket=bucket_name, Key=outcome_key)
+    body = _read_body(response.get("Body"))
+    try:
+        outcome = json.loads(body)
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise ReconciliationError("receipt outcome is invalid") from exc
+    if not isinstance(outcome, dict) or outcome.get("status") not in {"success", "failed"}:
+        raise ReconciliationError("receipt outcome status is invalid")
+    if outcome["status"] == "success":
+        return "success", None
+    reason = outcome.get("reason")
+    if not isinstance(reason, str):
+        raise ReconciliationError("receipt failure reason is invalid")
+    return "failed", safe_reason(reason)
 
+
+def _read_item_state(
+    s3: EvidenceStore,
+    bucket_name: str,
+    success_key: str,
+    success_keys: set[str],
+    attempts: list[EvidenceItem],
+    attempt_outcomes: Mapping[tuple[str, str], _ReceiptStatus],
+) -> _ReceiptStatus:
+    if success_key in success_keys:
+        response = s3.get_object(Bucket=bucket_name, Key=success_key)
+        try:
+            marker = json.loads(_read_body(response.get("Body")))
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            raise ReconciliationError("item success marker is invalid") from exc
+        receipt_keys = {item.receipt_key for item in attempts}
+        if not isinstance(marker, dict) or marker.get("receipt_key") not in receipt_keys:
+            raise ReconciliationError("item success marker does not reference a listed receipt")
+        return "success", None
+
+    # A successful attempt is not a successful item until its durable marker exists.
+    statuses = [attempt_outcomes[(item.item_id, item.attempt_id)] for item in attempts]
+    if any(status in {"pending", "success"} for status, _ in statuses):
+        return "pending", None
+    return "failed", next(
+        (reason for status, reason in reversed(statuses) if status == "failed"), None
+    )
+
+
+def _read_receipt_document(s3: EvidenceStore, bucket_name: str, key: str) -> dict[str, object]:
     raw = s3.get_object(Bucket=bucket_name, Key=key)
     body_stream = raw.get("Body")
     body = cast(BodyStream, body_stream).read() if body_stream is not None else None
@@ -205,7 +220,19 @@ def _read_evidence_item(
         for field in ("run_id", "item_id", "attempt_id", "raw_key", "raw_version_id", "sha256")
     ):
         raise _MalformedReceipt("receipt identity is invalid")
+    return value
 
+
+def _read_evidence_item(
+    s3: EvidenceStore, bucket_name: str, run_id: str, entry: object
+) -> EvidenceItem:
+    if not isinstance(entry, Mapping):
+        raise _MalformedReceipt("receipt listing contains an invalid entry")
+    key = entry.get("Key")
+    if not isinstance(key, str):
+        raise _MalformedReceipt("receipt listing contains an invalid key")
+
+    value = _read_receipt_document(s3, bucket_name, key)
     size = value.get("size")
     http_status = value.get("http_status")
     retrieved_at_value = value.get("retrieved_at")
@@ -353,8 +380,9 @@ def _read_expected_items(s3: ReconciliationStore, state_bucket_name: str, run_id
         or not all(isinstance(dataset, str) for dataset in datasets)
         or len(set(companies)) != len(companies)
         or not set(companies).issubset(_ALLOWED_COMPANIES)
-        or set(datasets) != _ALLOWED_DATASETS
-        or len(datasets) != len(_ALLOWED_DATASETS)
+        or not datasets
+        or not set(datasets).issubset(_ALLOWED_DATASETS)
+        or len(set(datasets)) != len(datasets)
     ):
         raise ReconciliationError(invalid_scope)
     return {f"{company.lower()}-{dataset}" for company in companies for dataset in datasets}

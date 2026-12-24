@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Protocol
 from urllib.parse import quote
@@ -12,21 +12,21 @@ from uuid import uuid4
 
 from botocore.exceptions import ClientError  # type: ignore[import-untyped]
 
-from research_engine.core.archive import (
+from research_engine.core.logging import get_logger, run_log_id
+from research_engine.ingestion.archive import (
     RetrievalReceipt,
     S3ListingStore,
     capture_raw_object,
     create_receipt,
 )
-from research_engine.core.logging import get_logger, run_log_id
-from research_engine.core.rate_state import (
+from research_engine.ingestion.rate_state import (
     RateState,
     RateStateError,
     load_rate_state,
     persist_rate_state,
 )
-from research_engine.core.sec_client import SecClient, SecResponseTooLarge
-from research_engine.core.sec_ingestion import (
+from research_engine.ingestion.sec_client import SecClient, SecResponseTooLarge
+from research_engine.ingestion.sec_ingestion import (
     COMPANY_CIKS,
     Dataset,
     FetchEvent,
@@ -136,6 +136,61 @@ def _schedule_deferred_retry(
     return name
 
 
+def _require_aware(value: datetime) -> datetime:
+    """Return a fetch time unchanged, rejecting naive values that make gate checks ambiguous."""
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError("fetch time must be timezone-aware")
+    return value
+
+
+def _fetch_item(
+    event: FetchEvent,
+    dataset: Dataset,
+    *,
+    config: IngestionConfig,
+    s3: S3ListingStore,
+    sec_client: SecClient,
+    current: datetime,
+    completed: list[str],
+    failed: list[str],
+    pending: list[str],
+) -> datetime | None:
+    """
+    Skip, gate, or capture one dataset, appending its item id to the matching outcome list.
+
+    Returns when the shared send gate reopens if the remaining items must be deferred,
+    otherwise None.
+    """
+    item_id = item_id_for(event.company, dataset)
+    if _success_marker_exists(
+        s3,
+        bucket_name=config.raw_bucket_name,
+        run_id=event.run_id,
+        item_id=item_id,
+    ):
+        completed.append(item_id)
+        return None
+    if _has_pending_receipt(
+        s3,
+        bucket_name=config.raw_bucket_name,
+        run_id=event.run_id,
+        item_id=item_id,
+    ):
+        # The stored receipt will be processed without a new request; skipping only
+        # this item keeps a duplicate or early retry from stalling the other dataset.
+        pending.append(item_id)
+        return None
+
+    state = _load_reservable_rate_state(s3, config.state_bucket_name)
+    if state.not_before > current:
+        return state.not_before
+    retry_at, http_status = _capture_item(event, dataset, config, s3, sec_client, state, current)
+    # A throttling or error response is archived as evidence but is not a collected
+    # dataset, so report it separately instead of implying the item is done.
+    (completed if 200 <= http_status < 300 else failed).append(item_id)
+    return retry_at
+
+
 def fetch_company(
     event: FetchEvent,
     *,
@@ -147,38 +202,33 @@ def fetch_company(
     scheduler_role_arn: str,
     scheduler_dlq_arn: str,
     now: datetime,
+    clock: Callable[[], datetime] | None = None,
 ) -> Mapping[str, object]:
-    """Fetch, rate-gate, and archive this company's requested SEC datasets."""
-    if now.tzinfo is None or now.utcoffset() is None:
-        raise ValueError("fetch time must be timezone-aware")
+    """
+    Fetch, rate-gate, and archive this company's requested SEC datasets.
+
+    `now` is the invocation start. When `clock` is supplied it is re-read before each item,
+    so the shared send gate is compared with real elapsed time rather than a stale start time.
+    """
+    _require_aware(now)
     completed: list[str] = []
+    failed: list[str] = []
     pending: list[str] = []
     for dataset in event.datasets:
-        item_id = item_id_for(event.company, dataset)
-        if _success_marker_exists(
-            s3,
-            bucket_name=config.raw_bucket_name,
-            run_id=event.run_id,
-            item_id=item_id,
-        ):
-            completed.append(item_id)
-            continue
-        if _has_pending_receipt(
-            s3,
-            bucket_name=config.raw_bucket_name,
-            run_id=event.run_id,
-            item_id=item_id,
-        ):
-            # The stored receipt will be processed without a new request; skipping only
-            # this item keeps a duplicate or early retry from stalling the other dataset.
-            pending.append(item_id)
-            continue
-
-        state = _load_reservable_rate_state(s3, config.state_bucket_name)
-        retry_at = state.not_before if state.not_before > now else None
-        if retry_at is None:
-            retry_at = _capture_item(event, dataset, config, s3, sec_client, state, now)
-            completed.append(item_id)
+        # A download can take seconds; comparing the gate with the invocation start time would
+        # make every later item look rate-limited by the reservation made for the previous one.
+        current = _require_aware(now if clock is None else clock())
+        retry_at = _fetch_item(
+            event,
+            dataset,
+            config=config,
+            s3=s3,
+            sec_client=sec_client,
+            current=current,
+            completed=completed,
+            failed=failed,
+            pending=pending,
+        )
         if retry_at is not None:
             logger.warning(
                 "sec_fetch_rate_state_deferred",
@@ -202,14 +252,21 @@ def fetch_company(
                 "status": "deferred",
                 "scheduled_retry": schedule_name,
                 "completed_items": completed,
+                "failed_items": failed,
                 "pending_items": pending,
             }
 
-    status = "pending_receipt" if pending else "captured"
+    if pending:
+        status = "pending_receipt"
+    elif failed:
+        status = "captured_with_errors"
+    else:
+        status = "captured"
     return {
         "run_id": event.run_id,
         "status": status,
         "completed_items": completed,
+        "failed_items": failed,
         "pending_items": pending,
     }
 
@@ -222,8 +279,12 @@ def _capture_item(
     sec_client: SecClient,
     state: RateState,
     now: datetime,
-) -> datetime | None:
-    """Reserve and archive one attempt, returning the retry time if it imposed a cooldown."""
+) -> tuple[datetime | None, int]:
+    """
+    Reserve and archive one attempt.
+
+    Returns the retry time if the response imposed a cooldown, and the HTTP status received.
+    """
     attempt_id = uuid4().hex
     next_allowed_at = now + timedelta(seconds=1 / config.max_requests_per_second)
     reservation = RateState(
@@ -302,6 +363,7 @@ def _capture_item(
         )
 
     if response.retry_after_seconds is None:
-        return None
+        return None, response.status
     state_after_response = load_rate_state(s3, bucket_name=config.state_bucket_name)
-    return state_after_response.not_before if state_after_response.not_before > now else None
+    retry_at = state_after_response.not_before if state_after_response.not_before > now else None
+    return retry_at, response.status

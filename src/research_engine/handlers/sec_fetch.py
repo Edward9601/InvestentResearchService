@@ -9,17 +9,17 @@ from typing import Any, cast
 import boto3  # type: ignore[import-untyped]
 from botocore.config import Config  # type: ignore[import-untyped]
 
-from research_engine.core.archive import S3ListingStore
 from research_engine.core.config import Settings
 from research_engine.core.logging import get_logger, run_log_id
-from research_engine.core.sec_client import HttpTransport, SecClient, UrllibTlsTransport
-from research_engine.core.sec_ingestion import (
+from research_engine.ingestion.archive import S3ListingStore
+from research_engine.ingestion.sec_client import HttpTransport, SecClient, UrllibTlsTransport
+from research_engine.ingestion.sec_ingestion import (
     RunScopeConflict,
     bind_run_scope,
     load_ingestion_config,
     parse_fetch_event,
 )
-from research_engine.core.sec_pipeline import Scheduler, fetch_company
+from research_engine.ingestion.sec_pipeline import Scheduler, fetch_company
 
 logger = get_logger(__name__)
 
@@ -95,6 +95,8 @@ def fetch_handler(
         scheduler_role_arn=config.scheduler_role_arn,
         scheduler_dlq_arn=config.scheduler_dlq_arn,
         now=datetime.now(UTC) if now is None else now,
+        # Production re-reads the real clock per item; an injected `now` stays fixed for tests.
+        clock=(lambda: datetime.now(UTC)) if now is None else None,
     )
     logger.info(
         "sec_fetch_completed",

@@ -30,7 +30,9 @@ retrieval time and do not present them as current SEC data. Filings can contain 
 ## Collector settings
 
 - Maximum request rate: **1 request/second** for this collector. Account for other clients under
-  the SEC's user-wide limit; honor any `Retry-After` and durable cooldown.
+  the SEC's user-wide limit; honor any `Retry-After` and durable cooldown. When a `403`, `429` or
+  `503` carries no usable `Retry-After`, back off for a default **600 seconds** (about the length
+  of an SEC automated-access block); this is a project choice, not a documented SEC value.
 - Maximum complete response: **25 MiB**. Surface oversize responses; verify suitability in the
   approved smoke rather than truncating archived data.
 - User-Agent: descriptive, contact-bearing value to be provisioned out of band as Parameter Store

@@ -12,6 +12,7 @@ SAFE_REASON_CODES = {
     "http_error",
     "invalid_json",
     "cik_mismatch",
+    "shape_mismatch",
     "oversized",
     "integrity_mismatch",
     "missing_outcome",
@@ -37,7 +38,10 @@ def redact_safe_text(value: str) -> str:
     """
     redacted = re.sub(r"https?://\S+", "[REDACTED_URL]", value)
     redacted = re.sub(r"\b[^\s@]+@[^\s@]+\.[^\s@]+\b", "[REDACTED_CONTACT]", redacted)
-    redacted = re.sub(r"(?i)(bearer|authorization)\s*[:=]?\s*\S+", "[REDACTED_AUTH]", redacted)
+    # A second whitespace run is only possible across a delimiter, not at the same position.
+    redacted = re.sub(
+        r"(?i)(?:bearer|authorization)\s*(?:[:=]\s*)?\S+", "[REDACTED_AUTH]", redacted
+    )
     return redacted
 
 

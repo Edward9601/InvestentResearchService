@@ -13,10 +13,12 @@ import boto3
 import pytest
 from moto import mock_aws
 
-from research_engine.core.archive import RetrievalReceipt, capture_raw_object, create_receipt
 from research_engine.core.config import EnvironmentVariable, Settings
-from research_engine.core.sec_client import HttpResponse
-from research_engine.core.sec_ingestion import (
+from research_engine.handlers.sec_fetch import fetch_handler
+from research_engine.handlers.sec_process import process_sqs_handler
+from research_engine.ingestion.archive import RetrievalReceipt, capture_raw_object, create_receipt
+from research_engine.ingestion.sec_client import HttpResponse
+from research_engine.ingestion.sec_ingestion import (
     ConfigurationError,
     RunScopeConflict,
     bind_run_scope,
@@ -28,8 +30,6 @@ from research_engine.core.sec_ingestion import (
     validate_complete_body,
     validate_response_identity,
 )
-from research_engine.handlers.sec_fetch import fetch_handler
-from research_engine.handlers.sec_process import process_sqs_handler
 
 FIXTURE_DIR = Path(__file__).resolve().parents[1] / "fixtures" / "sec"
 NOW = datetime(2026, 11, 27, 12, 0, tzinfo=UTC)
@@ -211,6 +211,32 @@ def test_bind_run_scope_rejects_origin_conflict_and_reads_legacy_binding() -> No
         assert read_run_scope_origin(s3, "research-state", legacy_run_id) is None
 
 
+def test_bind_run_scope_rejects_reuse_with_a_different_dataset_selection() -> None:
+    with mock_aws():
+        s3 = boto3.client("s3", region_name="us-east-1")
+        s3.create_bucket(Bucket="research-state")
+        full = parse_fetch_event(VALID_EVENT)
+        bind_run_scope(s3, "research-state", full)
+        partial = parse_fetch_event({**VALID_EVENT, "datasets": ["companyfacts"]})
+        with pytest.raises(RunScopeConflict):
+            bind_run_scope(s3, "research-state", partial)
+        # Order is not part of the scope, so a reordered full selection still matches.
+        reordered = parse_fetch_event({**VALID_EVENT, "datasets": ["submissions", "companyfacts"]})
+        assert reordered.canonical_scope_key() == full.canonical_scope_key()
+        assert bind_run_scope(s3, "research-state", reordered).run_id == full.run_id
+
+
+def test_fetch_event_rejects_empty_or_partial_scheduled_datasets() -> None:
+    with pytest.raises(ConfigurationError):
+        parse_fetch_event({**VALID_EVENT, "datasets": []})
+    with pytest.raises(ConfigurationError):
+        parse_fetch_event({**VALID_EVENT, "origin": "scheduled", "datasets": ["companyfacts"]})
+    # A manual run may target a single dataset.
+    assert parse_fetch_event({**VALID_EVENT, "datasets": ["submissions"]}).datasets == (
+        "submissions",
+    )
+
+
 def test_bind_run_scope_conditionally_creates_before_reading_missing_key() -> None:
     class ConditionalCreateStore:
         def __init__(self) -> None:
@@ -287,7 +313,7 @@ def test_fetch_handler_archives_response_and_defers_next_item(
                 }
             ).encode(),
         )
-        body = json.dumps({"cik": 2488, "untrusted_text": contact}).encode()
+        body = json.dumps({"cik": 2488, "facts": {}, "untrusted_text": contact}).encode()
         transport = FakeTransport(HttpResponse(status=200, headers={}, body=body))
         scheduler = FakeScheduler()
 
@@ -425,7 +451,7 @@ def test_process_handler_reads_s3_receipt_and_commits_outcome(
                 }
             ),
         )
-        body = b'{"cik":"0000002488"}'
+        body = b'{"cik":"0000002488","facts":{}}'
         captured = capture_raw_object(
             s3,
             bucket_name="research-raw",

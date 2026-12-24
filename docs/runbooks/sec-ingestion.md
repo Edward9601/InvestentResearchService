@@ -140,7 +140,10 @@ The immutable receipt and verified processing outcome are separate evidence.
 
 If a `429` or `Retry-After` is received:
 
-1. Confirm the durable collector state recorded the validated cooldown.
+1. Confirm the durable collector state recorded the validated cooldown. A `403`, `429` or `503`
+   with a missing, malformed or past `Retry-After` records a default 600-second cooldown. The
+   fetch result lists such items under `failed_items`, not `completed_items`, and a response whose
+   body lacks the dataset payload (`facts` or `filings`) fails validation as `shape_mismatch`.
 2. Do not issue another SEC request before `not_before`.
 3. Use the deterministic one-time Scheduler retry if scheduling succeeded.
 4. If scheduling or state is uncertain, stop sends and escalate for operator reconciliation.

@@ -11,6 +11,20 @@ def test_conditional_create_policies_use_supported_s3_condition_key() -> None:
     assert content.count('values   = ["*"]') == 2
 
 
+def test_rate_state_updates_require_if_match_for_runtime_roles() -> None:
+    policy_source = Path(__file__).parents[2] / "infra" / "s3.tf"
+    content = policy_source.read_text(encoding="utf-8")
+
+    statement = content.split('sid       = "RequireConditionalRateStateUpdate"', 1)[1]
+    statement = statement.split("statement {", 1)[0]
+    assert 'resources = ["${aws_s3_bucket.state.arn}/rate-state/*"]' in statement
+    assert 'variable = "s3:if-match"' in statement
+    assert 'test     = "Null"' in statement
+    assert 'values   = ["true"]' in statement
+    # Only the runtime roles are constrained so the state can be initialized out of band.
+    assert "aws_iam_role.fetch.arn" in statement
+
+
 def test_fetch_and_processing_roles_list_only_required_evidence_prefixes() -> None:
     policy_source = Path(__file__).parents[2] / "infra" / "iam.tf"
     content = policy_source.read_text(encoding="utf-8")

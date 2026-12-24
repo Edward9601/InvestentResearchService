@@ -10,6 +10,8 @@ from typing import Protocol, cast
 
 from botocore.exceptions import ClientError  # type: ignore[import-untyped]
 
+_INVALID_STATE = "invalid shared rate state"
+
 
 class RateStateError(RuntimeError):
     """Raised when shared rate state is missing, corrupt, conflicting, or uncertain."""
@@ -50,19 +52,19 @@ def parse_rate_state(body: bytes, revision: str) -> RateState:
     except (json.JSONDecodeError, UnicodeDecodeError) as exc:
         raise RateStateError("corrupt shared rate state") from exc
     if not isinstance(value, dict):
-        raise RateStateError("invalid shared rate state")
+        raise RateStateError(_INVALID_STATE)
     not_before = value.get("not_before")
     unresolved = value.get("unresolved_attempt_id")
     if not isinstance(not_before, str):
-        raise RateStateError("invalid shared rate state")
+        raise RateStateError(_INVALID_STATE)
     try:
         parsed = datetime.fromisoformat(not_before.replace("Z", "+00:00"))
     except ValueError as exc:
-        raise RateStateError("invalid shared rate state") from exc
+        raise RateStateError(_INVALID_STATE) from exc
     if parsed.tzinfo is None:
-        raise RateStateError("invalid shared rate state")
+        raise RateStateError(_INVALID_STATE)
     if unresolved is not None and not isinstance(unresolved, str):
-        raise RateStateError("invalid shared rate state")
+        raise RateStateError(_INVALID_STATE)
     return RateState(
         not_before=parsed.astimezone(UTC),
         unresolved_attempt_id=unresolved,
@@ -88,7 +90,7 @@ def load_rate_state(
         body_stream = response.get("Body")
         body = cast(BodyStream, body_stream).read() if body_stream is not None else None
         if not isinstance(body, bytes):
-            raise RateStateError("invalid shared rate state")
+            raise RateStateError(_INVALID_STATE)
         etag = response.get("ETag")
         revision = etag.strip('"') if isinstance(etag, str) else ""
         if not revision:

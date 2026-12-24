@@ -48,3 +48,10 @@ T001 precedes dependency changes; T002–T003 precede implementation using those
 ## Phase 6: Convergence
 
 - [X] T020 Record SEC retrieval time when the complete bounded response is received and derive `Retry-After` delays from that completion time; add offline tests with a delayed transport per FR-003 / FR-006 / T006 (partial).
+
+## Phase 7: Convergence (code review)
+
+- [X] T021 Rate gate and cooldown: re-read the clock before each item so a second dataset is not deferred by a stale invocation-start time; apply a default 600-second cooldown to `403`/`429`/`503` without a usable `Retry-After`; match `Retry-After` case-insensitively and accept only ASCII-digit delta-seconds, per FR-006 / plan flow 2 / T006 (partial).
+- [X] T022 Scope and validation: include the selected datasets in the run-scope binding (scheduled runs must cover every dataset; reconciliation accepts a bound subset), require the dataset payload (`facts` / `filings`) for success with reason `shape_mismatch`, report non-2xx captures as `failed_items`, and make `record_outcome` report whether it created the outcome, per FR-005 / FR-007 / T005 / T008 (partial).
+- [X] T023 Bucket-policy enforcement: deny runtime-role `PutObject` on `rate-state/*` without `If-Match`, with a policy assertion test, per FR-004 / plan infrastructure safeguards / T010 (partial).
+- [ ] T024 After the next approved deployment, rerun the manual live smoke to confirm real SEC payloads validate as `success` under T022, and verify an overwrite of `rate-state/current.json` without `If-Match` is denied for the fetch and processing roles. T014 predates T021–T023, and no deployment or live result is assumed; see the [validation record](../../docs/validation/sec-t011-t012.md).

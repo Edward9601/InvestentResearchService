@@ -11,14 +11,14 @@ from urllib.parse import unquote_plus
 import boto3  # type: ignore[import-untyped]
 from botocore.config import Config  # type: ignore[import-untyped]
 
-from research_engine.core.archive import (
+from research_engine.core.config import Settings
+from research_engine.core.logging import get_logger, run_log_id, safe_error_context
+from research_engine.ingestion.archive import (
     S3ListingStore,
     process_receipt,
     record_scheduled_run_success,
 )
-from research_engine.core.config import Settings
-from research_engine.core.logging import get_logger, run_log_id, safe_error_context
-from research_engine.core.sec_ingestion import (
+from research_engine.ingestion.sec_ingestion import (
     load_raw_bucket_name,
     load_state_bucket_name,
     parse_item_id,
@@ -164,6 +164,26 @@ def _parse_sqs_notification(record: Mapping[str, object]) -> Mapping[str, object
     return notification
 
 
+def _process_sqs_message(
+    record: Mapping[str, object], process: Callable[[Mapping[str, object]], object]
+) -> bool:
+    try:
+        notification = _parse_sqs_notification(record)
+        if notification.get("Event") != "s3:TestEvent":
+            process(notification)
+    except _ReceiptFailureLoggedError:
+        # Already logged with receipt correlation; SQS retries only this message.
+        return False
+    except Exception:
+        # SQS retries only this message; effects are idempotent by receipt identity.
+        logger.error(
+            "sec_receipt_processing_failed",
+            extra=safe_error_context("processing_failed"),
+        )
+        return False
+    return True
+
+
 def process_sqs_handler(
     event: Mapping[str, object],
     context: object,
@@ -182,39 +202,30 @@ def process_sqs_handler(
     recorded_runs: set[str] = set()
     bucket_name: str | None = None
     state_bucket_name: str | None = None
+
+    def process_archived_receipts(notification: Mapping[str, object]) -> None:
+        # Resolve each setting lazily once per batch, inside the message retry boundary.
+        nonlocal bucket_name, state_bucket_name
+        if bucket_name is None:
+            bucket_name = load_raw_bucket_name(settings)
+        if state_bucket_name is None:
+            state_bucket_name = load_state_bucket_name(settings)
+        _process_notification(
+            s3,
+            expected_bucket=bucket_name,
+            state_bucket_name=state_bucket_name,
+            notification=notification,
+            recorded_runs=recorded_runs,
+        )
+
+    process = process_archived_receipts if processor is None else processor
     for record in records:
         if not isinstance(record, Mapping):
             batch_item_failures.append({"itemIdentifier": "unknown"})
             continue
         message_id = record.get("messageId")
         failure_id = message_id if isinstance(message_id, str) else "unknown"
-        try:
-            notification = _parse_sqs_notification(record)
-            if notification.get("Event") == "s3:TestEvent":
-                continue
-            if processor is not None:
-                processor(notification)
-                continue
-            if bucket_name is None:
-                bucket_name = load_raw_bucket_name(settings)
-            if state_bucket_name is None:
-                state_bucket_name = load_state_bucket_name(settings)
-            _process_notification(
-                s3,
-                expected_bucket=bucket_name,
-                state_bucket_name=state_bucket_name,
-                notification=notification,
-                recorded_runs=recorded_runs,
-            )
-        except _ReceiptFailureLoggedError:
-            # Already logged with receipt correlation; SQS retries only this message.
-            batch_item_failures.append({"itemIdentifier": failure_id})
-        except Exception:
-            # SQS retries only this message; effects are idempotent by receipt identity.
-            logger.error(
-                "sec_receipt_processing_failed",
-                extra=safe_error_context("processing_failed"),
-            )
+        if not _process_sqs_message(record, process):
             batch_item_failures.append({"itemIdentifier": failure_id})
 
     return {"batchItemFailures": batch_item_failures}
