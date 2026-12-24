@@ -206,7 +206,9 @@ data "aws_iam_policy_document" "evidence_bucket" {
       identifiers = [
         aws_iam_role.fetch.arn,
         aws_iam_role.processing.arn,
-        aws_iam_role.evidence.arn
+        aws_iam_role.evidence.arn,
+        aws_iam_role.normalization.arn,
+        aws_iam_role.normalization_replay.arn
       ]
     }
   }
@@ -327,7 +329,9 @@ data "aws_iam_policy_document" "state_bucket" {
       identifiers = [
         aws_iam_role.fetch.arn,
         aws_iam_role.processing.arn,
-        aws_iam_role.evidence.arn
+        aws_iam_role.evidence.arn,
+        aws_iam_role.normalization.arn,
+        aws_iam_role.normalization_replay.arn
       ]
     }
 
@@ -352,7 +356,9 @@ data "aws_iam_policy_document" "state_bucket" {
       identifiers = [
         aws_iam_role.fetch.arn,
         aws_iam_role.processing.arn,
-        aws_iam_role.evidence.arn
+        aws_iam_role.evidence.arn,
+        aws_iam_role.normalization.arn,
+        aws_iam_role.normalization_replay.arn
       ]
     }
   }

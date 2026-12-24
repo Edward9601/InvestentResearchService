@@ -160,3 +160,67 @@ resource "aws_lambda_event_source_mapping" "processing" {
     maximum_concurrency = 2
   }
 }
+
+resource "aws_cloudwatch_log_group" "normalization" {
+  name              = "/aws/lambda/${var.name_prefix}-${var.environment}-normalization"
+  retention_in_days = 30
+  tags              = local.common_tags
+}
+
+resource "aws_lambda_function" "normalization" {
+  filename         = var.lambda_package_path
+  source_code_hash = filebase64sha256(var.lambda_package_path)
+  function_name    = "${var.name_prefix}-${var.environment}-normalization"
+  role             = aws_iam_role.normalization.arn
+  handler          = "research_engine.handlers.sec_normalize.lambda_handler"
+  runtime          = "python3.13"
+  architectures    = ["arm64"]
+  timeout          = 180
+  memory_size      = 1024
+
+  # SQS event source mappings need at least 2 concurrent executions to avoid throttling
+  # messages toward the DLQ; inserts are idempotent and ordered, so parallel batches are safe.
+  reserved_concurrent_executions = 2
+
+  logging_config {
+    log_format            = "JSON"
+    application_log_level = "INFO"
+    system_log_level      = "WARN"
+  }
+
+  tracing_config {
+    mode = "PassThrough"
+  }
+
+  environment {
+    variables = {
+      APP_ENV                               = var.environment
+      SEC_RAW_BUCKET_NAME                   = aws_s3_bucket.evidence.id
+      SEC_FACTS_RUNTIME_HOST                = var.facts_database_runtime_host
+      SEC_FACTS_DATABASE_NAME               = var.facts_database_name
+      SEC_FACTS_WORKER_USERNAME             = var.facts_worker_username
+      SEC_FACTS_WORKER_CREDENTIAL_PARAMETER = var.facts_worker_credential_parameter_arn
+      SEC_FACTS_CONNECT_TIMEOUT_SECONDS     = "15"
+      SEC_FACTS_STATEMENT_TIMEOUT_MS        = "60000"
+      SEC_FACTS_CONNECT_MAX_ATTEMPTS        = "3"
+      SEC_FACTS_RETRY_BASE_DELAY_SECONDS    = "0.1"
+      SEC_FACTS_RETRY_MAX_DELAY_SECONDS     = "1.0"
+    }
+  }
+
+  depends_on = [aws_cloudwatch_log_group.normalization]
+  tags       = merge(local.common_tags, { purpose = "sec-normalization" })
+}
+
+resource "aws_lambda_event_source_mapping" "normalization" {
+  event_source_arn                   = aws_sqs_queue.normalization.arn
+  function_name                      = aws_lambda_function.normalization.arn
+  batch_size                         = 5
+  maximum_batching_window_in_seconds = 5
+  function_response_types            = ["ReportBatchItemFailures"]
+
+  # Cap pollers at the reserved concurrency so batches wait in the queue instead of throttling.
+  scaling_config {
+    maximum_concurrency = 2
+  }
+}

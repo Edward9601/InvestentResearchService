@@ -34,7 +34,8 @@ def test_fetch_and_processing_roles_list_only_required_evidence_prefixes() -> No
     assert "resources = [aws_s3_bucket.evidence.arn]" in content
     assert 'variable = "s3:prefix"' in content
     assert 'values   = ["outcomes/*", "item-success/*"]' in content
-    assert content.count('actions   = ["s3:ListBucket"]') == 3
+    # Fetch lists two prefix sets, processing one, and normalization one (see its own test).
+    assert content.count('actions   = ["s3:ListBucket"]') == 4
     assert 'sid       = "ListItemSuccessMarkers"' in content
     assert 'values   = ["item-success/*"]' in content
 
@@ -96,3 +97,74 @@ def test_scheduler_marks_events_as_scheduled_origin() -> None:
     content = scheduler_source.read_text(encoding="utf-8")
 
     assert 'origin          = "scheduled"' in content
+
+
+def _policy_document(content: str, name: str) -> str:
+    """Return the text of one named IAM policy document block from iam.tf."""
+    block = content.split(f'data "aws_iam_policy_document" "{name}" {{', 1)[1]
+    return block.split('\nresource "', 1)[0]
+
+
+def test_normalization_role_reads_archive_evidence_and_never_writes_it() -> None:
+    root = Path(__file__).parents[2] / "infra"
+    iam = (root / "iam.tf").read_text(encoding="utf-8")
+    policy = _policy_document(iam, "normalization")
+
+    assert 'actions = ["s3:GetObject", "s3:GetObjectVersion"]' in policy
+    for prefix in ("outcomes", "receipts", "raw"):
+        assert f'"${{aws_s3_bucket.evidence.arn}}/{prefix}/*"' in policy
+    # Normalization never writes to, deletes from or enumerates versions of the archive, and
+    # needs neither X-Ray nor any secret other than the exact worker credential.
+    for forbidden in ("s3:PutObject", "s3:Delete", "s3:ListBucketVersions", "xray"):
+        assert forbidden not in policy
+    # ListBucket is what turns a missing key into a 404 instead of a 403. A GetObject request
+    # carries no s3:prefix, so a prefix condition on it would never match.
+    listing = policy.split('sid       = "DistinguishMissingEvidenceFromDeniedAccess"', 1)[1]
+    listing = listing.split("statement {", 1)[0]
+    assert 'actions   = ["s3:ListBucket"]' in listing
+    assert "condition" not in listing
+    assert "aws_sqs_queue.normalization.arn" in policy
+    assert "var.facts_worker_credential_parameter_arn" in policy
+    assert "user-agent" not in policy
+    assert "aws_iam_role_policy_attachment" not in policy
+    assert "xray" not in iam.split('resource "aws_iam_role" "normalization" {', 1)[1].lower()
+
+
+def test_replay_role_can_only_read_outcomes_and_enqueue_to_the_normalization_queue() -> None:
+    root = Path(__file__).parents[2] / "infra"
+    policy = _policy_document((root / "iam.tf").read_text(encoding="utf-8"), "normalization_replay")
+
+    assert 'actions   = ["sqs:SendMessage"]' in policy
+    assert "resources = [aws_sqs_queue.normalization.arn]" in policy
+    assert "aws_sqs_queue.processing.arn" not in policy
+    assert "s3:Put" not in policy
+    assert "ssm:" not in policy
+
+
+def test_outcome_notifications_route_to_the_normalization_queue_with_a_dead_letter_queue() -> None:
+    sqs = (Path(__file__).parents[2] / "infra" / "sqs.tf").read_text(encoding="utf-8")
+
+    # One notification resource owns both routes, because a bucket has a single configuration.
+    assert sqs.count('resource "aws_s3_bucket_notification"') == 1
+    assert 'filter_prefix = "receipts/"' in sqs
+    assert 'filter_prefix = "outcomes/"' in sqs
+    assert 'filter_suffix = ".json"' in sqs
+    assert "deadLetterTargetArn = aws_sqs_queue.normalization_dlq.arn" in sqs
+    assert "sqs_managed_sse_enabled" in sqs.split('resource "aws_sqs_queue" "normalization" {')[1]
+
+
+def test_normalization_consumer_reports_partial_failures_and_is_alarmed() -> None:
+    root = Path(__file__).parents[2] / "infra"
+    lambda_source = (root / "lambda.tf").read_text(encoding="utf-8")
+    alarms = (root / "alarms.tf").read_text(encoding="utf-8")
+    mapping = lambda_source.split('resource "aws_lambda_event_source_mapping" "normalization"')[1]
+
+    assert 'function_response_types            = ["ReportBatchItemFailures"]' in mapping
+    function = lambda_source.split('resource "aws_lambda_function" "normalization"')[1]
+    function = function.split('resource "aws_lambda_event_source_mapping"')[0]
+    assert 'mode = "PassThrough"' in function
+    # The visibility timeout must exceed six function timeouts plus the batching window.
+    assert "timeout          = 180" in function
+    assert "visibility_timeout_seconds = 1100" in (root / "sqs.tf").read_text(encoding="utf-8")
+    for alarm in ("normalization_dlq", "normalization_queue_age", "normalization_queue_depth"):
+        assert f'resource "aws_cloudwatch_metric_alarm" "{alarm}"' in alarms

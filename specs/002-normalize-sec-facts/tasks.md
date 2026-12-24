@@ -63,17 +63,17 @@ description: "Implementation tasks for normalizing archived SEC facts"
 
 ### Tests for User Story 2
 
-- [ ] T013 [P] [US2] Add unit tests for outcome/receipt identity checks, canonical receipt paths, filer and dataset validation, malformed numeric facts, disclosure proof rules, duplicate deliveries, mixed batch results, and log canaries proving secrets, contact values, raw keys, and payloads are excluded in `tests/unit/test_sec_normalization.py`.
-- [ ] T014 [P] [US2] Add replay utility unit tests for preview-by-default, bounded selection, pagination, reference-only messages, counts, and non-success on incomplete listing or send results in `tests/unit/test_sec_normalize_replay.py`.
+- [X] T013 [P] [US2] Add unit tests for outcome/receipt identity checks, canonical receipt paths, filer and dataset validation, malformed numeric facts, disclosure proof rules, duplicate deliveries, mixed batch results, and log canaries proving secrets, contact values, raw keys, and payloads are excluded in `tests/unit/test_sec_normalization.py`.
+- [X] T014 [P] [US2] Add replay utility unit tests for preview-by-default, bounded selection, pagination, reference-only messages, counts, and non-success on incomplete listing or send results in `tests/unit/test_sec_normalize_replay.py`.
 
 ### Implementation for User Story 2
 
-- [ ] T015 [US2] Implement the normalization service to admit successful Spec 001 outcomes only, verify the pinned receipt and raw object bytes using the existing archive verification helper without writing Spec 001 outcomes, parse companyfacts and filing evidence, and classify completed/rejected/withheld/retryable results in `src/research_engine/normalization/sec_normalization.py`.
-- [ ] T016 [US2] Implement transactional per-receipt persistence for fact versions, disclosure assertions, distinct evidence links, and immutable normalization outcomes with replay-stable identities in `src/research_engine/normalization/postgres_fact_writer.py`.
-- [ ] T017 [US2] Add a thin SQS handler that processes independent records, reports only failed SQS message IDs for retry, acknowledges committed definitive outcomes, and emits safe structured diagnostics in `src/research_engine/handlers/sec_normalize.py`.
-- [ ] T018 [P] [US2] Add the dedicated normalization queue, SSE-SQS DLQ, redrive and visibility settings, partial batch response mapping, `outcomes/` notification, least-privilege worker/replay policies, and queue/DLQ alarms while preserving the existing `receipts/` route in `infra/sqs.tf`, `infra/s3.tf`, `infra/lambda.tf`, `infra/iam.tf`, and `infra/alarms.tf`.
-- [ ] T019 [P] [US2] Implement the bounded archive-only replay command with preview by default, full listing/send reconciliation, and reference-only queue messages in `scripts/sec_normalize_replay.py`.
-- [ ] T020 [US2] Add local PostgreSQL integration tests for forward/reverse/duplicate replay equivalence, transactional outcome persistence, distinct receipt lineage, partial failures, and role-limited writes in `tests/integration/test_sec_normalization.py`.
+- [X] T015 [US2] Implement the normalization service to admit successful Spec 001 outcomes only, verify the pinned receipt and raw object bytes using the existing archive verification helper without writing Spec 001 outcomes, parse companyfacts and filing evidence, and classify completed/rejected/withheld/retryable results in `src/research_engine/normalization/sec_normalization.py`.
+- [X] T016 [US2] Implement transactional per-receipt persistence for fact versions, disclosure assertions, distinct evidence links, and immutable normalization outcomes with replay-stable identities in `src/research_engine/normalization/postgres_fact_writer.py`.
+- [X] T017 [US2] Add a thin SQS handler that processes independent records, reports only failed SQS message IDs for retry, acknowledges committed definitive outcomes, and emits safe structured diagnostics in `src/research_engine/handlers/sec_normalize.py`.
+- [X] T018 [P] [US2] Add the dedicated normalization queue, SSE-SQS DLQ, redrive and visibility settings, partial batch response mapping, `outcomes/` notification, least-privilege worker/replay policies, and queue/DLQ alarms while preserving the existing `receipts/` route in `infra/sqs.tf`, `infra/s3.tf`, `infra/lambda.tf`, `infra/iam.tf`, and `infra/alarms.tf`.
+- [X] T019 [P] [US2] Implement the bounded archive-only replay command with preview by default, full listing/send reconciliation, and reference-only queue messages in `scripts/sec_normalize_replay.py`.
+- [X] T020 [US2] Add local PostgreSQL integration tests for forward/reverse/duplicate replay equivalence, transactional outcome persistence, distinct receipt lineage, partial failures, and role-limited writes in `tests/integration/test_sec_normalization.py`.
 
 **Checkpoint**: Live outcome handoff and bounded replay normalize archived evidence only; duplicate/reversed work is idempotent and failures remain discoverable and recoverable.
 

@@ -18,6 +18,18 @@ SAFE_REASON_CODES = {
     "missing_outcome",
     "uncertain_rate_state",
     "processing_failed",
+    # Spec 002 normalization and replay reasons; fixed enums so logs never carry exception text.
+    "invalid_reference",
+    "source_failure",
+    "receipt_mismatch",
+    "evidence_missing",
+    "wrong_filer",
+    "invalid_payload",
+    "dependency_unavailable",
+    "withheld_observations",
+    "incomplete_listing",
+    "send_failed",
+    "selection_too_large",
 }
 
 

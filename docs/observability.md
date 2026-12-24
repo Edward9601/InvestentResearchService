@@ -82,6 +82,37 @@ fields @timestamp, provider, sha256
 | stats count() by provider, bin(1d)
 ```
 
+### SEC normalization and facts API (planned)
+
+Use the native JSON format for both new Lambdas. Keep the events below separate from SEC
+collector events. Emit only named fields with validated values. For example, `work_log_id`
+is a hash of the stable work reference, and `reason` is a fixed enum, not an exception string.
+
+| Events | Safe fields |
+|---|---|
+| `sec_normalization_completed`, `sec_normalization_withheld`, `sec_normalization_rejected` | `work_log_id`, validated `company`, `dataset`, `origin` (`live`/`replay`), `reason`, committed/withheld counts, `duration_ms` |
+| `sec_normalization_retryable_failure` | `work_log_id` if available, `reason`, SQS `receive_count` and `duration_ms` |
+| `sec_normalization_replay_submitted`, `sec_normalization_replay_failed` | generated replay correlation ID, enqueued/skipped/failed counts, `reason`, `duration_ms` |
+| `sec_facts_lookup_completed`, `sec_facts_lookup_denied`, `sec_facts_lookup_failed` | generated or Gateway `request_id`, validated `company` if available, outcome or `reason`, result/conflict counts on success, `duration_ms` |
+| `sec_facts_db_connect_retry` | `component` (`worker`/`reader`), attempt count, mapped reason, `duration_ms` |
+| `sec_facts_deployment_verified`, `sec_facts_deployment_failed` | approved environment, stage, revision/package digest, run ID and sanitized outcome counts |
+
+Use low-cardinality EMF counters for completed/rejected/withheld/retryable normalization and
+lookup outcomes, conflict counts, DB connection retries/failures and latency. Use SQS's visible
+depth for exhaustion and monitor age/depth on the source queue. Use HTTP API access logs for
+request ID, route key, status and integration latency; collect `4xx`, `5xx` and throttle indicators
+without recording headers, claims, request paths with user input, query parameters or bodies.
+
+Correlate the API access-log request ID with the reader's structured logs. Use `work_log_id`
+or the generated replay correlation ID where available to follow normalization work. Never
+include raw S3 keys, provider payloads, SQL parameters, upstream error text, contact values,
+connection strings or credentials in logs or deployment output.
+
+Alarm on normalization DLQ visible depth greater than zero, a sustained source-queue age/depth
+backlog, Lambda errors/throttles, API read failures/throttling and sustained DB connection failures.
+Set the sustained thresholds from dev budgets before release. Route only safe operational metadata
+to the existing notification topic and keep failed verification visible in the release record.
+
 ## Metrics
 Use Powertools `Metrics` or CloudWatch Embedded Metric Format (no extra API calls).
 Namespace `ResearchEngine` or a workflow namespace such as `ResearchEngine/SEC`; dimensions `service`, `environment`, and low-cardinality keys only

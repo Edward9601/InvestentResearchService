@@ -13,3 +13,6 @@ facts_reader_username                      = "<reader-role-name>"
 facts_reader_credential_parameter_arn       = "<exact-reader-credential-parameter-arn>"
 facts_user_pool_issuer                      = "https://cognito-idp.us-east-1.amazonaws.com/<user-pool-id>"
 facts_app_client_id                         = "<approved-app-client-id>"
+
+facts_worker_username                       = "<worker-role-name>"
+facts_worker_credential_parameter_arn       = "<exact-worker-credential-parameter-arn>"

@@ -58,6 +58,106 @@ resource "aws_cloudwatch_metric_alarm" "processing_dlq" {
   depends_on = [aws_sns_topic_policy.alarms]
 }
 
+resource "aws_cloudwatch_metric_alarm" "normalization_dlq" {
+  alarm_name          = "${var.name_prefix}-${var.environment}-normalization-dlq"
+  comparison_operator = "GreaterThanThreshold"
+  evaluation_periods  = 1
+  metric_name         = "ApproximateNumberOfMessagesVisible"
+  namespace           = "AWS/SQS"
+  period              = 300
+  statistic           = "Maximum"
+  threshold           = 0
+  treat_missing_data  = "notBreaching"
+  alarm_description   = "Fact normalization exhausted redrive attempts."
+  alarm_actions       = [aws_sns_topic.alarms.arn]
+  dimensions = {
+    QueueName = aws_sqs_queue.normalization_dlq.name
+  }
+  tags = local.common_tags
+
+  depends_on = [aws_sns_topic_policy.alarms]
+}
+
+resource "aws_cloudwatch_metric_alarm" "normalization_queue_age" {
+  alarm_name          = "${var.name_prefix}-${var.environment}-normalization-queue-age"
+  comparison_operator = "GreaterThanThreshold"
+  evaluation_periods  = 3
+  metric_name         = "ApproximateAgeOfOldestMessage"
+  namespace           = "AWS/SQS"
+  period              = 300
+  statistic           = "Maximum"
+  threshold           = 3600
+  treat_missing_data  = "notBreaching"
+  alarm_description   = "Normalization work has waited over an hour; the consumer is stalled or throttled."
+  alarm_actions       = [aws_sns_topic.alarms.arn]
+  dimensions = {
+    QueueName = aws_sqs_queue.normalization.name
+  }
+  tags = local.common_tags
+
+  depends_on = [aws_sns_topic_policy.alarms]
+}
+
+resource "aws_cloudwatch_metric_alarm" "normalization_queue_depth" {
+  alarm_name          = "${var.name_prefix}-${var.environment}-normalization-queue-depth"
+  comparison_operator = "GreaterThanThreshold"
+  evaluation_periods  = 3
+  metric_name         = "ApproximateNumberOfMessagesVisible"
+  namespace           = "AWS/SQS"
+  period              = 300
+  statistic           = "Maximum"
+  threshold           = 500
+  treat_missing_data  = "notBreaching"
+  alarm_description   = "Normalization backlog is growing faster than the consumer drains it."
+  alarm_actions       = [aws_sns_topic.alarms.arn]
+  dimensions = {
+    QueueName = aws_sqs_queue.normalization.name
+  }
+  tags = local.common_tags
+
+  depends_on = [aws_sns_topic_policy.alarms]
+}
+
+resource "aws_cloudwatch_metric_alarm" "normalization_errors" {
+  alarm_name          = "${var.name_prefix}-${var.environment}-normalization-errors"
+  comparison_operator = "GreaterThanThreshold"
+  evaluation_periods  = 1
+  metric_name         = "Errors"
+  namespace           = "AWS/Lambda"
+  period              = 300
+  statistic           = "Sum"
+  threshold           = 0
+  treat_missing_data  = "notBreaching"
+  alarm_description   = "The normalization function failed outside its per-message handling."
+  alarm_actions       = [aws_sns_topic.alarms.arn]
+  dimensions = {
+    FunctionName = aws_lambda_function.normalization.function_name
+  }
+  tags = local.common_tags
+
+  depends_on = [aws_sns_topic_policy.alarms]
+}
+
+resource "aws_cloudwatch_metric_alarm" "normalization_throttles" {
+  alarm_name          = "${var.name_prefix}-${var.environment}-normalization-throttles"
+  comparison_operator = "GreaterThanThreshold"
+  evaluation_periods  = 1
+  metric_name         = "Throttles"
+  namespace           = "AWS/Lambda"
+  period              = 300
+  statistic           = "Sum"
+  threshold           = 0
+  treat_missing_data  = "notBreaching"
+  alarm_description   = "The normalization function was throttled at its reserved concurrency."
+  alarm_actions       = [aws_sns_topic.alarms.arn]
+  dimensions = {
+    FunctionName = aws_lambda_function.normalization.function_name
+  }
+  tags = local.common_tags
+
+  depends_on = [aws_sns_topic_policy.alarms]
+}
+
 resource "aws_cloudwatch_metric_alarm" "missing_receipt_outcomes" {
   alarm_name          = "${var.name_prefix}-${var.environment}-missing-receipt-outcomes"
   comparison_operator = "GreaterThanThreshold"

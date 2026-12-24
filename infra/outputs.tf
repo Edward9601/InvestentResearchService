@@ -22,6 +22,18 @@ output "processing_queue_url" {
   value = aws_sqs_queue.processing.id
 }
 
+output "normalization_queue_url" {
+  value = aws_sqs_queue.normalization.id
+}
+
+output "normalization_dlq_url" {
+  value = aws_sqs_queue.normalization_dlq.id
+}
+
+output "normalization_replay_role_arn" {
+  value = aws_iam_role.normalization_replay.arn
+}
+
 output "fetch_dlq_url" {
   value = aws_sqs_queue.fetch_dlq.id
 }
@@ -45,4 +57,3 @@ output "evidence_role_arn" {
 output "reconciliation_role_arn" {
   value = aws_iam_role.reconciliation.arn
 }
-

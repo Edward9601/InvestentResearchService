@@ -85,3 +85,13 @@ variable "facts_app_client_id" {
   description = "Cognito app-client audience authorized to call the facts API."
   type        = string
 }
+
+variable "facts_worker_username" {
+  description = "Database username for the insert-only normalization worker Lambda role."
+  type        = string
+}
+
+variable "facts_worker_credential_parameter_arn" {
+  description = "Exact SSM SecureString parameter ARN for the facts worker credential."
+  type        = string
+}

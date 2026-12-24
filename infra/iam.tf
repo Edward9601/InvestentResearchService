@@ -378,3 +378,132 @@ resource "aws_iam_role_policy" "reconciliation" {
   role   = aws_iam_role.reconciliation.id
   policy = data.aws_iam_policy_document.reconciliation.json
 }
+
+data "aws_iam_policy_document" "normalization_assume" {
+  statement {
+    actions = ["sts:AssumeRole"]
+    principals {
+      type        = "Service"
+      identifiers = ["lambda.amazonaws.com"]
+    }
+  }
+}
+
+resource "aws_iam_role" "normalization" {
+  name               = "${var.name_prefix}-${var.environment}-normalization"
+  assume_role_policy = data.aws_iam_policy_document.normalization_assume.json
+  tags               = merge(local.common_tags, { purpose = "sec-normalization-runtime" })
+}
+
+# Operators assume this role to preview and submit replays; it can read archive metadata and
+# enqueue references but cannot write evidence or reach the database.
+resource "aws_iam_role" "normalization_replay" {
+  name               = "${var.name_prefix}-${var.environment}-normalization-replay"
+  assume_role_policy = data.aws_iam_policy_document.evidence_assume.json
+  tags               = merge(local.common_tags, { purpose = "normalization-replay-operator" })
+}
+
+resource "aws_iam_role_policy_attachment" "normalization_basic" {
+  role       = aws_iam_role.normalization.name
+  policy_arn = "arn:${local.partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+
+data "aws_iam_policy_document" "normalization" {
+  # Normalization only reads archived evidence; it never writes, lists or deletes archive objects.
+  statement {
+    sid     = "ReadOutcomeReceiptAndRawEvidence"
+    actions = ["s3:GetObject", "s3:GetObjectVersion"]
+    resources = [
+      "${aws_s3_bucket.evidence.arn}/outcomes/*",
+      "${aws_s3_bucket.evidence.arn}/receipts/*",
+      "${aws_s3_bucket.evidence.arn}/raw/*"
+    ]
+  }
+
+  # Without ListBucket, S3 answers GetObject for a missing key with 403, which would be retried
+  # to the DLQ instead of recorded as missing evidence. This must stay unconditioned: a
+  # GetObject request carries no s3:prefix, so a prefix condition would never match and the
+  # grant would silently do nothing. The cost is that the worker can list key names in the
+  # evidence bucket (not read other prefixes), which the operator evidence role already can.
+  statement {
+    sid       = "DistinguishMissingEvidenceFromDeniedAccess"
+    actions   = ["s3:ListBucket"]
+    resources = [aws_s3_bucket.evidence.arn]
+  }
+
+  statement {
+    sid = "ConsumeNormalizationQueue"
+    actions = [
+      "sqs:ReceiveMessage",
+      "sqs:DeleteMessage",
+      "sqs:GetQueueAttributes",
+      "sqs:ChangeMessageVisibility"
+    ]
+    resources = [aws_sqs_queue.normalization.arn]
+  }
+
+  statement {
+    sid       = "ReadExactFactsWorkerCredential"
+    actions   = ["ssm:GetParameter"]
+    resources = [var.facts_worker_credential_parameter_arn]
+  }
+
+  # Constrain AWS-managed SSM key use to decryption through SSM for this exact parameter.
+  statement {
+    sid       = "DecryptFactsWorkerCredential"
+    actions   = ["kms:Decrypt"]
+    resources = ["*"]
+
+    condition {
+      test     = "StringEquals"
+      variable = "kms:ViaService"
+      values   = ["ssm.${var.aws_region}.${data.aws_partition.current.dns_suffix}"]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "kms:EncryptionContext:PARAMETER_ARN"
+      values   = [var.facts_worker_credential_parameter_arn]
+    }
+  }
+}
+
+resource "aws_iam_role_policy" "normalization" {
+  name   = "sec-normalization-least-privilege"
+  role   = aws_iam_role.normalization.id
+  policy = data.aws_iam_policy_document.normalization.json
+}
+
+data "aws_iam_policy_document" "normalization_replay" {
+  statement {
+    sid     = "ReadArchivedOutcomes"
+    actions = ["s3:GetObject", "s3:GetObjectVersion"]
+    resources = [
+      "${aws_s3_bucket.evidence.arn}/outcomes/*"
+    ]
+  }
+
+  statement {
+    sid       = "ListArchivedOutcomeVersions"
+    actions   = ["s3:ListBucket", "s3:ListBucketVersions"]
+    resources = [aws_s3_bucket.evidence.arn]
+
+    condition {
+      test     = "StringLike"
+      variable = "s3:prefix"
+      values   = ["outcomes/*"]
+    }
+  }
+
+  statement {
+    sid       = "EnqueueReplayReferences"
+    actions   = ["sqs:SendMessage"]
+    resources = [aws_sqs_queue.normalization.arn]
+  }
+}
+
+resource "aws_iam_role_policy" "normalization_replay" {
+  name   = "sec-normalization-replay-operator"
+  role   = aws_iam_role.normalization_replay.id
+  policy = data.aws_iam_policy_document.normalization_replay.json
+}
