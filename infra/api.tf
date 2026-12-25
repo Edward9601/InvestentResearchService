@@ -1,4 +1,6 @@
 resource "aws_cloudwatch_log_group" "facts_api" {
+  #checkov:skip=CKV_AWS_338: Dev uses 30 days per docs/aws-best-practices.md. Revisit before production.
+  #checkov:skip=CKV_AWS_158: Project policy uses CloudWatch service-managed encryption.
   name              = "/aws/apigateway/${var.name_prefix}-${var.environment}-facts"
   retention_in_days = 30
   tags              = local.common_tags
@@ -17,8 +19,20 @@ resource "aws_apigatewayv2_authorizer" "facts" {
   name             = "${var.name_prefix}-${var.environment}-facts-jwt"
 
   jwt_configuration {
-    audience = [var.facts_app_client_id]
-    issuer   = var.facts_user_pool_issuer
+    audience = [local.facts_app_client_id]
+    issuer   = local.facts_user_pool_issuer
+  }
+
+  lifecycle {
+    # Reject stale dev inputs so an operator cannot accidentally select a shared directory.
+    precondition {
+      condition = local.dev_facts_auth ? (
+        var.facts_user_pool_issuer == null && var.facts_app_client_id == null
+        ) : (
+        try(trimspace(var.facts_user_pool_issuer), "") != "" && try(trimspace(var.facts_app_client_id), "") != ""
+      )
+      error_message = "Omit external Cognito settings for dev. Supply both issuer and client ID for staging/prod."
+    }
   }
 }
 

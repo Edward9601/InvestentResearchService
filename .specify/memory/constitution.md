@@ -1,10 +1,16 @@
 <!--
 Sync Impact Report (temporary; remove before committing)
-Version change: 1.0.0 -> 2.0.0
-Modified principles: I-V retain their titles and now define Spec Kit evidence gates.
-Added sections: None.
-Removed sections: None. General coding rules are maintained in AGENTS.md.
-Governance: The constitution applies to Spec Kit and cannot override coding guidance.
+Version change: 2.0.0 -> 3.0.0
+Modified principles:
+I. Point-in-Time Correctness -> I. Build One Useful Slice for One Owner
+II. Immutable History and Traceable Evidence -> II. Keep Research Reproducible (includes former I)
+III. Deterministic Analysis and Human-Controlled AI -> III. Keep Calculations Deterministic
+IV. Retry-Safe Processing -> IV. Make Repeated Work Safe
+V. Secure and Observable Operations -> V. Protect Access and Keep Failures Visible
+Added sections: Personal Project Scope, Lightweight Development Workflow.
+Removed sections: System and Research Constraints, Development and Review Workflow.
+Governance: Owner decisions replace mandatory PR review. Apply to new work and explicitly
+rescoped tasks. Existing evidence and deployment approvals keep their original scope.
 Follow-up TODOs: None.
 -->
 
@@ -12,64 +18,73 @@ Follow-up TODOs: None.
 
 ## Core Principles
 
-### I. Point-in-Time Correctness
+### I. Build One Useful Slice for One Owner
 
-Specs and plans affecting historical data MUST identify the decision-time cutoff and distinguish
-input data from later outcomes used in scoring. Plans MUST identify a check that detects
-look-ahead bias.
+The default user is the project owner in a private development environment. A spec MUST
+start with one outcome the owner can try and one concrete example of success. Choose the
+smallest change that delivers it. Add another user story only when the request needs it.
 
-### II. Immutable History and Traceable Evidence
+### II. Keep Research Reproducible
 
-Plans that change research data or artifacts MUST show how corrections preserve existing records
-and how a reviewer traces the affected results to their original evidence and versions.
+When a change touches historical facts, preserve the original evidence and record when the
+fact became known. A lookup for an earlier date MUST exclude later information. A correction
+adds a version. Use an example with a later correction to check changes to historical queries.
 
-### III. Deterministic Analysis and Human-Controlled AI
+### III. Keep Calculations Deterministic
 
-Specs that introduce or change AI MUST distinguish calculation from interpretation. Plans MUST
-identify how output and evidence are checked and, when methodology changes, how the
-[methodology approval gates](../../docs/investment-methodology.md) will be met.
+Calculate financial metrics in Python. AI interpretations MUST cite their evidence and pass
+validation before storage. The owner controls methodology changes. Apply the
+[methodology rules](../../docs/investment-methodology.md) when changing that methodology.
 
-### IV. Retry-Safe Processing
+### IV. Make Repeated Work Safe
 
-Plans for ingestion or async processing MUST identify how to verify duplicate delivery and
-partial failures, and describe where unhandled failures go and how operators detect them.
+Ingestion and asynchronous writes MUST tolerate duplicate delivery. Reuse existing retry
+and failure handling. When a change affects delivery, check what happens on a retry or
+partial failure. A local calculation can stay a plain function.
 
-### V. Secure and Observable Operations
+### V. Protect Access and Keep Failures Visible
 
-Plans for a new or changed operational flow MUST identify permission and data-protection
-boundaries, applicable telemetry, and how to verify that sensitive data is kept out of logs
-and traces. Use the [observability guide](../../docs/observability.md) for telemetry requirements.
+Keep credentials and sensitive data out of source, logs and Terraform state. Preserve
+authorization and the read-only research boundary. Make failures visible to the owner.
+Add operational controls when a deployed path requires them.
 
-## System and Research Constraints
+## Personal Project Scope
 
-- Specs MUST stay within the research boundaries in [AGENTS.md](../../AGENTS.md). If a
-  capability depends on provider rights or regulatory review, state the prerequisite in the spec.
-- Plans MUST align with the [architecture](../../docs/architecture.md) and applicable
-  [AWS requirements](../../docs/aws-best-practices.md). Open decisions MUST remain explicit
-  until documented and reviewed.
+- Start with one environment and the current data set. Prefer an existing module, a local
+  command or a query when it meets the request. For example, a request to see one company's
+  latest facts can start with one query and a fixture showing the expected answer.
+- Defer multi-user roles, additional environments, scaling, regional recovery, performance
+  targets and production rollout until the owner asks or a concrete need arises. Revisit
+  those decisions before sharing access, moving to production or taking on new costs.
+- Follow [AGENTS.md](../../AGENTS.md) for coding and approval boundaries. Keep existing
+  safeguards in place. Roadmap items and examples describe possible future work.
 
-## Development and Review Workflow
+## Lightweight Development Workflow
 
-- Specs and plans MUST name the sources read and the constraints that informed decisions. Plans
-  MUST record the evidence for each applicable gate or explain why the gate does not apply.
-- Tasks MUST carry forward the checks, documentation updates, and approval dependencies that
-  the plan identifies. Code changes follow [AGENTS.md](../../AGENTS.md), including its
-  validation requirements and stop conditions.
+- **Specify:** State the owner goal, a small example with an expected result and any
+  meaningful limit. Use sensible defaults for reversible choices. Ask about decisions that
+  affect the outcome, data safety, cost or access.
+- **Plan:** Describe the simplest implementation and how to check it. A short paragraph
+  can satisfy the Constitution Check. Cite only guidance that changes the design. Omit
+  inapplicable checks. Keep required template sections brief.
+- **Tasks:** Aim for one to five tasks for a small change. Combine implementation and
+  focused verification. Add a separate contract, data model, runbook or research task only
+  when it resolves a real need or the selected command requires it.
+- **Implement:** Verify the requested behavior locally. Give the result and any remaining
+  limits in the reply. Keep deployment, live checks and release sign-off separate unless
+  explicitly requested. A local pass MUST be described as local.
+- For a small, reversible fix the owner MAY ask for direct implementation without Spec Kit.
+  Existing tasks keep their acceptance criteria until explicitly rescoped. An unrelated
+  finding belongs in the result of the check that found it.
 
 ## Governance
 
-- This constitution governs Spec Kit workflows and artifacts only. [AGENTS.md](../../AGENTS.md)
-  is authoritative for all coding sessions, including Spec Kit implementation. If the two
-  sources conflict, stop the affected decision and resolve the conflict before proceeding.
-- Amendments MUST be proposed in a pull request that explains the rationale, identifies affected
-  rules and workflows, and includes a transition plan when existing work is affected. A
-  repository maintainer MUST approve the change before merge.
-- Amendments MUST use semantic versioning: MAJOR for incompatible removals or redefinitions,
-  MINOR for additions or materially expanded guidance, and PATCH for non-semantic
-  clarifications. Each amendment MUST record its date without replacing the original
-  ratification date.
-- When a pull request implements Spec Kit artifacts, authors MUST link the relevant plan and
-  record evidence of compliance. Reviewers MUST verify that evidence before merge and block
-  unresolved violations of applicable gates.
+- The owner can amend these rules directly. Record the reason, scope and effective date
+  in the change. A solo project needs no separate reviewer or pull request.
+- Use a major version for removed or redefined obligations, a minor version for added
+  guidance, and a patch for clarifications. Preserve the original ratification date.
+- Review work against the requested outcome and the principles the change touches.
+  [AGENTS.md](../../AGENTS.md) governs coding sessions. Resolve genuine conflicts with
+  the owner before proceeding on the affected decision.
 
-**Version**: 2.0.0 | **Ratified**: 2026-11-23 | **Last Amended**: 2026-11-23
+**Version**: 3.0.0 | **Ratified**: 2026-11-23 | **Last Amended**: 2026-12-24

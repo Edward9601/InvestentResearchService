@@ -199,6 +199,7 @@ resource "aws_cloudwatch_metric_alarm" "scheduler_target_errors" {
 }
 
 resource "aws_sns_topic" "alarms" {
+  #checkov:skip=CKV_AWS_26: ADR 0003 permits this dedicated SEC alarm and budget topic to omit SNS KMS encryption.
   # CloudWatch and Budgets cannot publish to SNS when this topic uses alias/aws/sns.
   name = "${var.name_prefix}-${var.environment}-alarms"
 

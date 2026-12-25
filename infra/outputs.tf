@@ -18,6 +18,16 @@ output "facts_api_endpoint" {
   value = "${aws_apigatewayv2_api.facts.api_endpoint}/${aws_apigatewayv2_stage.facts.name}"
 }
 
+output "facts_auth" {
+  description = "Public Cognito settings for user sign-in and token validation."
+  value = {
+    issuer                 = local.facts_user_pool_issuer
+    client_id              = local.facts_app_client_id
+    user_pool_id           = local.dev_facts_auth ? aws_cognito_user_pool.facts[0].id : null
+    authorization_endpoint = local.dev_facts_auth ? "https://${aws_cognito_user_pool_domain.facts[0].domain}.auth.${var.aws_region}.amazoncognito.com/oauth2/authorize" : null
+  }
+}
+
 output "processing_queue_url" {
   value = aws_sqs_queue.processing.id
 }

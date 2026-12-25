@@ -28,10 +28,11 @@ not been verified in `dev`. Market data, metrics, theses, forecasts and evaluati
 - [ ] Security master: CIK ↔ ticker ↔ FIGI mapping with history. Current SEC ingestion uses explicit AMD/RDDT CIK mappings; it does not yet provide a versioned security master.
 - [ ] Assemble complete financial statements and add historical and corporate-action-adjusted prices. The existing SEC projection covers reported company-level numeric facts only.
 - [X] Normalize validated AMD/RDDT archive evidence into append-only bitemporal PostgreSQL tables. A dedicated SQS worker verifies pinned S3 evidence and supports bounded, archive-only replay without refetching.
+- [ ] Reuse successful SEC normalization results when the company (CIK), dataset, raw SHA-256 and normalization version match. Verify each receipt and its raw bytes, then link the receipt to the existing facts without parsing the payload again. Retry failed attempts and reprocess changed payloads or normalization versions. Test duplicate delivery and out-of-order replay to preserve point-in-time accuracy.
 - [X] Implement the authenticated, read-only [facts API](../specs/002-normalize-sec-facts/contracts/facts-api.md). Lookup enforces both the public-disclosure and archived-knowledge cutoffs and returns auditable evidence lineage.
 - [X] Scheduled SEC ingestion (EventBridge Scheduler → fetch Lambda → S3 receipt → SQS → processing Lambda) with DLQs and delivery alarms. The repository removes the 26-hour stale-run alarm and heartbeat and raises processing concurrency; these changes were not part of the recorded `dev` verification. Immutable scheduled-run success markers remain as evidence.
 - [X] Remove active X-Ray tracing, trace-write grants and the tracer dependency from source configuration, and document the approval-gated [dev release and recovery procedure](runbooks/sec-normalization.md).
-- [ ] Close the remaining [Spec 002 acceptance checks](../specs/002-normalize-sec-facts/tasks.md): inspect the built Lambda package, complete the Linux dev-lock audit, and resolve or document the Checkov findings.
+- [X] Complete [Spec 002 local acceptance](validation/sec-normalization-t025.md), including the Lambda package inspection, Linux lock audits and Checkov review.
 - [ ] Implement the optional deployed normalization checker. Run it only after a separately approved `dev` release; the live check is not a local acceptance requirement.
 - [ ] Trading calendar and timezone handling (exchange holidays, market close times).
 

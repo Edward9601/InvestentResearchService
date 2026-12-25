@@ -35,8 +35,9 @@ def test_fetch_and_processing_roles_list_only_required_evidence_prefixes() -> No
     assert "resources = [aws_s3_bucket.evidence.arn]" in content
     assert 'variable = "s3:prefix"' in content
     assert 'values   = ["outcomes/*", "item-success/*"]' in content
-    # Fetch lists two prefix sets, processing one, and normalization one (see its own test).
-    assert content.count('actions   = ["s3:ListBucket"]') == 4
+    # Operator policies have independent listing needs. Check only the collector roles here.
+    for role in ("fetch", "processing"):
+        assert _policy_document(content, role).count('actions   = ["s3:ListBucket"]') == 1
     assert 'sid       = "ListItemSuccessMarkers"' in content
     assert 'values   = ["item-success/*"]' in content
 
@@ -135,6 +136,21 @@ def test_replay_role_can_only_read_outcomes_and_enqueue_to_the_normalization_que
     root = Path(__file__).parents[2] / "infra"
     policy = _policy_document((root / "iam.tf").read_text(encoding="utf-8"), "normalization_replay")
 
+    # Run selection needs keys, while only the validation outcome is read or version-listed.
+    statements = policy.split("statement {")[1:]
+    assert len(statements) == 4
+    receipts = next(s for s in statements if 'sid       = "ListReceiptsByRun"' in s)
+    assert 'actions   = ["s3:ListBucket"]' in receipts
+    assert "resources = [aws_s3_bucket.evidence.arn]" in receipts
+    assert 'test     = "StringLike"' in receipts
+    assert 'variable = "s3:prefix"' in receipts
+    assert 'values   = ["receipts/?*/"]' in receipts
+    assert policy.count("receipts/") == 1
+    assert "raw/" not in policy
+    assert 'actions = ["s3:GetObject", "s3:GetObjectVersion"]' in policy
+    assert '"${aws_s3_bucket.evidence.arn}/outcomes/*"' in policy
+    assert 'values   = ["outcomes/*"]' in policy
+    assert policy.count("s3:ListBucketVersions") == 1
     assert 'actions   = ["sqs:SendMessage"]' in policy
     assert "resources = [aws_sqs_queue.normalization.arn]" in policy
     assert "aws_sqs_queue.processing.arn" not in policy

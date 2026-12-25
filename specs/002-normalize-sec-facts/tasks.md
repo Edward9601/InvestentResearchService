@@ -120,7 +120,9 @@ description: "Implementation tasks for normalizing archived SEC facts"
 
 **Purpose**: Verify implementation against the complete acceptance matrix and repository definition of done.
 
-- [ ] T025 Run the local acceptance scenarios and validation commands from `specs/002-normalize-sec-facts/quickstart.md`, including `pytest`, `ruff check .`, `ruff format --check .`, `mypy --strict`, Terraform format/validation, Checkov, dependency audit, a source check for `PassThrough`/no X-Ray trace-write grants, and the Lambda package X-Ray SDK check. No AWS deployment or state inspection is required; if the dev live check is separately approved, record only its sanitized result in `docs/runbooks/sec-normalization.md`.
+[Local validation results](../../docs/validation/sec-normalization-t025.md) cover the local acceptance scenarios, project checks and Checkov decisions.
+
+- [X] T025 Run the local acceptance scenarios and validation commands from `specs/002-normalize-sec-facts/quickstart.md`, including `pytest`, `ruff check .`, `ruff format --check .`, `mypy --strict`, Terraform format/validation, Checkov, dependency audit, a source check for `PassThrough`/no X-Ray trace-write grants, and the Lambda package X-Ray SDK check. No AWS deployment or state inspection is required; if the dev live check is separately approved, record only its sanitized result in `docs/runbooks/sec-normalization.md`.
 
 ---
 

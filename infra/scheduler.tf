@@ -35,6 +35,7 @@ resource "aws_iam_role_policy" "scheduler_execution" {
 }
 
 resource "aws_scheduler_schedule" "fetch" {
+  #checkov:skip=CKV_AWS_297: SEC fetch schedules use Scheduler service-default encryption.
   for_each = toset(["AMD", "RDDT"])
 
   name       = "${var.name_prefix}-${var.environment}-fetch-${lower(each.key)}"

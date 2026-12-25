@@ -1,16 +1,24 @@
 resource "aws_cloudwatch_log_group" "fetch" {
+  #checkov:skip=CKV_AWS_338: Dev uses 30 days per docs/aws-best-practices.md. Revisit before production.
+  #checkov:skip=CKV_AWS_158: Project policy uses CloudWatch service-managed encryption.
   name              = "/aws/lambda/${var.name_prefix}-${var.environment}-fetch"
   retention_in_days = 30
   tags              = local.common_tags
 }
 
 resource "aws_cloudwatch_log_group" "processing" {
+  #checkov:skip=CKV_AWS_338: Dev uses 30 days per docs/aws-best-practices.md. Revisit before production.
+  #checkov:skip=CKV_AWS_158: Project policy uses CloudWatch service-managed encryption.
   name              = "/aws/lambda/${var.name_prefix}-${var.environment}-processing"
   retention_in_days = 30
   tags              = local.common_tags
 }
 
 resource "aws_lambda_function" "fetch" {
+  #checkov:skip=CKV_AWS_116: Async failures use the SQS on-failure destination in the invoke config.
+  #checkov:skip=CKV_AWS_272: Owner deferred optional signing for personal use. Review before production.
+  #checkov:skip=CKV_AWS_117: These endpoints need no private VPC connectivity. Review if networking changes.
+  #checkov:skip=CKV_AWS_173: Service-managed encryption covers configuration. Secrets stay in Parameter Store.
   filename         = var.lambda_package_path
   source_code_hash = filebase64sha256(var.lambda_package_path)
   function_name    = "${var.name_prefix}-${var.environment}-fetch"
@@ -62,6 +70,10 @@ resource "aws_lambda_function_event_invoke_config" "fetch" {
 }
 
 resource "aws_lambda_function" "processing" {
+  #checkov:skip=CKV_AWS_116: Processing retries and dead letters are handled by SQS redrive.
+  #checkov:skip=CKV_AWS_272: Owner deferred optional signing for personal use. Review before production.
+  #checkov:skip=CKV_AWS_117: These endpoints need no private VPC connectivity. Review if networking changes.
+  #checkov:skip=CKV_AWS_173: Service-managed encryption covers configuration. Secrets stay in Parameter Store.
   filename         = var.lambda_package_path
   source_code_hash = filebase64sha256(var.lambda_package_path)
   function_name    = "${var.name_prefix}-${var.environment}-processing"
@@ -100,12 +112,18 @@ resource "aws_lambda_function" "processing" {
 }
 
 resource "aws_cloudwatch_log_group" "facts_reader" {
+  #checkov:skip=CKV_AWS_338: Dev uses 30 days per docs/aws-best-practices.md. Revisit before production.
+  #checkov:skip=CKV_AWS_158: Project policy uses CloudWatch service-managed encryption.
   name              = "/aws/lambda/${var.name_prefix}-${var.environment}-facts-reader"
   retention_in_days = 30
   tags              = local.common_tags
 }
 
 resource "aws_lambda_function" "facts_reader" {
+  #checkov:skip=CKV_AWS_116: The facts API invokes this reader synchronously and handles errors inline.
+  #checkov:skip=CKV_AWS_272: Owner deferred optional signing for personal use. Review before production.
+  #checkov:skip=CKV_AWS_117: These endpoints need no private VPC connectivity. Review if networking changes.
+  #checkov:skip=CKV_AWS_173: Service-managed encryption covers configuration. Secrets stay in Parameter Store.
   filename                       = var.lambda_package_path
   source_code_hash               = filebase64sha256(var.lambda_package_path)
   function_name                  = "${var.name_prefix}-${var.environment}-facts-reader"
@@ -130,12 +148,13 @@ resource "aws_lambda_function" "facts_reader" {
   environment {
     variables = {
       APP_ENV                               = var.environment
+      PGSSLROOTCERT                         = "/etc/pki/tls/cert.pem"
       SEC_FACTS_RUNTIME_HOST                = var.facts_database_runtime_host
       SEC_FACTS_DATABASE_NAME               = var.facts_database_name
       SEC_FACTS_READER_USERNAME             = var.facts_reader_username
       SEC_FACTS_READER_CREDENTIAL_PARAMETER = var.facts_reader_credential_parameter_arn
-      SEC_FACTS_USER_POOL_ISSUER            = var.facts_user_pool_issuer
-      SEC_FACTS_APP_CLIENT_ID               = var.facts_app_client_id
+      SEC_FACTS_USER_POOL_ISSUER            = local.facts_user_pool_issuer
+      SEC_FACTS_APP_CLIENT_ID               = local.facts_app_client_id
       SEC_FACTS_CONNECT_TIMEOUT_SECONDS     = "15"
       SEC_FACTS_STATEMENT_TIMEOUT_MS        = "30000"
       SEC_FACTS_CONNECT_MAX_ATTEMPTS        = "3"
@@ -162,12 +181,18 @@ resource "aws_lambda_event_source_mapping" "processing" {
 }
 
 resource "aws_cloudwatch_log_group" "normalization" {
+  #checkov:skip=CKV_AWS_338: Dev uses 30 days per docs/aws-best-practices.md. Revisit before production.
+  #checkov:skip=CKV_AWS_158: Project policy uses CloudWatch service-managed encryption.
   name              = "/aws/lambda/${var.name_prefix}-${var.environment}-normalization"
   retention_in_days = 30
   tags              = local.common_tags
 }
 
 resource "aws_lambda_function" "normalization" {
+  #checkov:skip=CKV_AWS_116: Normalization retries and dead letters are handled by SQS redrive.
+  #checkov:skip=CKV_AWS_272: Owner deferred optional signing for personal use. Review before production.
+  #checkov:skip=CKV_AWS_117: These endpoints need no private VPC connectivity. Review if networking changes.
+  #checkov:skip=CKV_AWS_173: Service-managed encryption covers configuration. Secrets stay in Parameter Store.
   filename         = var.lambda_package_path
   source_code_hash = filebase64sha256(var.lambda_package_path)
   function_name    = "${var.name_prefix}-${var.environment}-normalization"
@@ -196,6 +221,7 @@ resource "aws_lambda_function" "normalization" {
     variables = {
       APP_ENV                               = var.environment
       SEC_RAW_BUCKET_NAME                   = aws_s3_bucket.evidence.id
+      PGSSLROOTCERT                         = "/etc/pki/tls/cert.pem"
       SEC_FACTS_RUNTIME_HOST                = var.facts_database_runtime_host
       SEC_FACTS_DATABASE_NAME               = var.facts_database_name
       SEC_FACTS_WORKER_USERNAME             = var.facts_worker_username

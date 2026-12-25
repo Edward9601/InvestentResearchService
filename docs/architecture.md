@@ -49,7 +49,10 @@ and does not change the collector's schedule or archive contract.
 - SSE-SQS queues, a processing visibility timeout of 185 seconds, redrive after five receives and batch-item
   failure reporting.
 - Disabled Scheduler schedules by default and a $10/month cost alert threshold; the alert does not cap spending.
-- Remote-state bootstrap with bucket versioning, SSE-S3 and TLS-only protection.
+- Remote-state bootstrap with bucket versioning, SSE-S3 and TLS-only protection. Bootstrap owns a
+  separate private log bucket so Terraform state access logging survives application teardown.
+  The delivery policy restricts S3 to this account, the state bucket and the `terraform-state/`
+  prefix. Logs expire after 365 days and noncurrent versions expire after seven days.
 
 Deployment and live activation are blocked on explicit maintainer approval. The repository does not contain
 account IDs or live contact values. Operational commands and recovery are in
@@ -129,6 +132,12 @@ EventBridge Scheduler -> Lambda: ingest-<provider> -> S3 raw object + receipt
 3. Normalization outcomes are separate from archive validation. The read-only facts API applies
    both the evidenced public-availability and archival-knowledge cutoffs; the separate .NET backend
    forwards the Angular user's access token. See the [normalization plan](../specs/002-normalize-sec-facts/plan.md).
+
+Dev uses its own Cognito user pool and a public Angular client. Administrators invite users,
+who sign in directly with Cognito and enroll a TOTP authenticator. The browser uses the
+authorization code flow with PKCE and requests `openid facts/read`. API Gateway and the facts
+reader share the dev pool issuer and client ID. Staging and production require separately
+approved issuer and client settings.
 
 The [approved dev live check](runbooks/sec-normalization.md#run-the-live-check) uses three scoped
 operator roles. The replay role queues a fixed missing-evidence probe and bounded archived

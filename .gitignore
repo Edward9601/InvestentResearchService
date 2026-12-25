@@ -20,6 +20,7 @@ wheelhouse/
 .env
 .env.*
 !.env.example
+/.vscode/mcp.json
 .DS_Store
 Thumbs.db
 *.tmp

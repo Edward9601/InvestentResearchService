@@ -483,6 +483,19 @@ data "aws_iam_policy_document" "normalization_replay" {
     ]
   }
 
+  # --run-id enumerates keys for a nonempty run prefix. Only outcomes need version access.
+  statement {
+    sid       = "ListReceiptsByRun"
+    actions   = ["s3:ListBucket"]
+    resources = [aws_s3_bucket.evidence.arn]
+
+    condition {
+      test     = "StringLike"
+      variable = "s3:prefix"
+      values   = ["receipts/?*/"]
+    }
+  }
+
   statement {
     sid       = "ListArchivedOutcomeVersions"
     actions   = ["s3:ListBucket", "s3:ListBucketVersions"]

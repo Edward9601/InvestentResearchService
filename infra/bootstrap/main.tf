@@ -12,6 +12,9 @@ provider "aws" {
 }
 
 resource "aws_s3_bucket" "terraform_state" {
+  #checkov:skip=CKV_AWS_144: Owner deferred cross-region copies for personal use. Review before production.
+  #checkov:skip=CKV2_AWS_62: Terraform manages state directly. No consumer requires state change events.
+  #checkov:skip=CKV_AWS_145: Project policy requires SSE-S3 (AES256) for this bucket.
   bucket = "${var.name_prefix}-${var.environment}-${var.account_id}"
 
   tags = {

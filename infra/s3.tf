@@ -1,4 +1,7 @@
 resource "aws_s3_bucket" "access_logs" {
+  #checkov:skip=CKV_AWS_144: Owner deferred cross-region copies for personal use. Review before production.
+  #checkov:skip=CKV2_AWS_62: This bucket receives server access logs and has no downstream consumer.
+  #checkov:skip=CKV_AWS_145: Project policy requires SSE-S3 (AES256) for this bucket.
   bucket = "${var.name_prefix}-${var.environment}-access-logs-${local.account_id}"
 
   tags = merge(local.common_tags, { purpose = "access-logs" })
@@ -77,6 +80,8 @@ resource "aws_s3_bucket_policy" "access_logs" {
 }
 
 resource "aws_s3_bucket" "evidence" {
+  #checkov:skip=CKV_AWS_144: The owner deferred cross-region evidence copies for personal use. Review before production.
+  #checkov:skip=CKV_AWS_145: Project policy requires SSE-S3 (AES256) for this bucket.
   bucket = "${var.name_prefix}-${var.environment}-evidence-${local.account_id}"
 
   tags = merge(local.common_tags, { purpose = "immutable-evidence" })
@@ -220,6 +225,9 @@ resource "aws_s3_bucket_policy" "evidence" {
 }
 
 resource "aws_s3_bucket" "state" {
+  #checkov:skip=CKV_AWS_144: Owner deferred cross-region copies for personal use. Review before production.
+  #checkov:skip=CKV2_AWS_62: This bucket holds mutable application state with no event consumer.
+  #checkov:skip=CKV_AWS_145: Project policy requires SSE-S3 (AES256) for this bucket.
   bucket = "${var.name_prefix}-${var.environment}-state-${local.account_id}"
 
   tags = merge(local.common_tags, { purpose = "mutable-operational-state" })

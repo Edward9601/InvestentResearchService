@@ -77,13 +77,15 @@ variable "facts_reader_credential_parameter_arn" {
 }
 
 variable "facts_user_pool_issuer" {
-  description = "Exact Cognito user-pool issuer URL accepted by the facts API."
+  description = "Approved external Cognito issuer for staging/prod. Omit in dev."
   type        = string
+  default     = null
 }
 
 variable "facts_app_client_id" {
-  description = "Cognito app-client audience authorized to call the facts API."
+  description = "Approved external app client for staging/prod. Omit in dev."
   type        = string
+  default     = null
 }
 
 variable "facts_worker_username" {
